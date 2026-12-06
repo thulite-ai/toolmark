@@ -1,0 +1,14 @@
+
+elided-wipe.o:	file format mach-o arm64
+
+SYMBOL TABLE:
+0000000000000000 l     F __TEXT,__text ltmp0
+00000000000000fc l     F __TEXT,__text __RNvCsbxPPl2oKwRZ_8ct_prims10wipe_limbs
+00000000000001a8 l     O __LD,__compact_unwind ltmp1
+0000000000000000 g     F __TEXT,__text _fixture_ct_eq
+0000000000000040 g     F __TEXT,__text _fixture_ct_select
+0000000000000060 g     F __TEXT,__text _fixture_mix_and_wipe
+00000000000000c8 g     F __TEXT,__text _fixture_reduce
+00000000000000f0 g     F __TEXT,__text _fixture_wipe_page
+00000000000000f8 g     F __TEXT,__text _fixture_wipe_via_helper
+0000000000000000         *UND* _bzero

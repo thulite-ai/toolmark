@@ -1,0 +1,351 @@
+//! The command line and its exit codes, without building anything: every
+//! way a run can fail to inspect its input must end in exit 2, never 0.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test helper fails its test by panicking"
+)]
+
+mod support;
+
+use std::process::Command;
+
+use support::{gate, gate_with, scratch, write};
+
+const POLICY: &str =
+    "version = 1\n[[symbol]]\nname = \"select\"\nforbid_division = true\nno_branches = true\n";
+
+const CLEAN: &str = "\t.text\n\t.type\tselect,@function\nselect:\n\tmovq\t%rdi, %rax\n\tretq\n\t.size\tselect, .-select\n";
+
+const DIVIDES: &str = "\t.text\n\t.type\tselect,@function\nselect:\n\tmovq\t%rdi, %rax\n\txorl\t%edx, %edx\n\tdivq\t%rsi\n\tretq\n\t.size\tselect, .-select\n";
+
+const X86: &str = "x86_64-unknown-linux-gnu";
+
+#[test]
+fn help_and_version_exit_zero() {
+    let help = gate(&["--help"]);
+    help.expect_exit(0)
+        .expect_text("EXIT CODES")
+        .expect_text("INSPECTION ERROR");
+    gate(&["--version"])
+        .expect_exit(0)
+        .expect_text(concat!("crypto-ct-gate ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn cargo_subcommand_is_the_same_program() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-ct-gate"))
+        .args(["ct-gate", "--help"])
+        .output()
+        .expect("run cargo-ct-gate");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cargo ct-gate asm"));
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-ct-gate"))
+        .args(["ct-gate", "linked"])
+        .output()
+        .expect("run cargo-ct-gate");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn asm_mode_three_exits() {
+    let dir = scratch("cli-asm");
+    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let divides = write(&dir, "divides.s", DIVIDES);
+    let empty = write(&dir, "empty.s", "\t.text\n");
+
+    let pass = gate(&["asm", "--policy", &policy, "--target", X86, &clean]);
+    pass.expect_exit(0)
+        .expect_text("mode: asm")
+        .expect_text("claim: pre-LTO")
+        .expect_text("input sha256: ")
+        .expect_text("policy sha256: ")
+        .expect_text("PASS: every rule held on 1 symbol(s)")
+        .expect_text("This is a pre-LTO claim only.");
+
+    let fail = gate(&["asm", "--policy", &policy, "--target", X86, &divides]);
+    fail.expect_exit(1)
+        .expect_text("RULE FAILURE: select: forbid_division: `divq %rsi` at ")
+        .expect_text("divides.s:6: integer division instruction");
+
+    // The symbol the policy names is not in the file: not checked, exit 2.
+    let missing = gate(&["asm", "--policy", &policy, "--target", X86, &empty]);
+    missing
+        .expect_exit(2)
+        .expect_text("select: not present in assembly, not checked")
+        .expect_no_text("PASS");
+
+    // The same name in two files is ambiguous: exit 2.
+    let twice = gate(&[
+        "asm", "--policy", &policy, "--target", X86, &clean, &divides,
+    ]);
+    twice.expect_exit(2).expect_text("select: ambiguous");
+}
+
+#[test]
+fn a_report_file_is_written() {
+    let dir = scratch("cli-report");
+    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let report = dir.join("report.txt");
+    let run = gate(&[
+        "asm",
+        "--policy",
+        &policy,
+        "--target",
+        X86,
+        "--report",
+        report.to_str().unwrap(),
+        &clean,
+    ]);
+    run.expect_exit(0);
+    assert_eq!(std::fs::read_to_string(&report).unwrap(), run.stdout);
+}
+
+#[test]
+fn the_digests_are_the_files_sha256() {
+    let dir = scratch("cli-digest");
+    let policy = write(
+        &dir,
+        "ct-gate.toml",
+        "version = 1\n[[symbol]]\nname = 'abc'\nno_branches = true\n",
+    );
+    // The whole file is the three bytes "abc", whose digest is a published test vector.
+    let input = write(&dir, "abc.s", "abc");
+    let run = gate(&["asm", "--policy", &policy, "--target", X86, &input]);
+    run.expect_exit(2).expect_text(
+        "input sha256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+}
+
+#[test]
+fn usage_errors_exit_two() {
+    for args in [
+        &[][..],
+        &["frobnicate"],
+        &["asm"],
+        &["asm", "x.s"],
+        &["linked"],
+        &["linked", "a", "b"],
+        &["linked", "--no-such-flag", "a"],
+    ] {
+        gate(args)
+            .expect_exit(2)
+            .expect_text("INSPECTION ERROR")
+            .expect_no_text("PASS");
+    }
+}
+
+#[test]
+fn unreadable_and_malformed_inputs_exit_two() {
+    let dir = scratch("cli-malformed");
+    let good = write(&dir, "ct-gate.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let nowhere = dir.join("nowhere").to_str().unwrap().to_owned();
+
+    gate(&["asm", "--policy", &nowhere, "--target", X86, &clean])
+        .expect_exit(2)
+        .expect_text("cannot read the policy");
+    gate(&["asm", "--policy", &good, "--target", X86, &nowhere])
+        .expect_exit(2)
+        .expect_text("cannot read the assembly file");
+    gate(&[
+        "asm",
+        "--policy",
+        &good,
+        "--target",
+        "riscv64gc-unknown-linux-gnu",
+        &clean,
+    ])
+    .expect_exit(2)
+    .expect_text("unsupported target");
+    gate(&["linked", "--policy", &good, &nowhere])
+        .expect_exit(2)
+        .expect_text("cannot read the artifact");
+
+    for (name, text, needle) in [
+        ("empty.toml", "", "missing `version"),
+        (
+            "syntax.toml",
+            "version = 1\n[[symbol]\nname = 'a'\n",
+            "malformed table header",
+        ),
+        (
+            "unknown.toml",
+            "version = 1\n[[symbol]]\nname = 'select'\nno_branchs = true\n",
+            "unknown key `no_branchs`",
+        ),
+        (
+            "norule.toml",
+            "version = 1\n[[symbol]]\nname = 'select'\n",
+            "turns no rule on",
+        ),
+        ("nothing.toml", "version = 1\n", "would check nothing"),
+        (
+            "future.toml",
+            "version = 9\n[[symbol]]\nname = 'select'\nno_branches = true\n",
+            "unsupported policy version",
+        ),
+    ] {
+        let policy = write(&dir, name, text);
+        gate(&["asm", "--policy", &policy, "--target", X86, &clean])
+            .expect_exit(2)
+            .expect_text("malformed policy")
+            .expect_text(needle)
+            .expect_no_text("PASS");
+    }
+}
+
+#[test]
+fn scoped_entries_and_empty_runs() {
+    let dir = scratch("cli-scope");
+    let clean = write(&dir, "clean.s", CLEAN);
+    let scoped = write(
+        &dir,
+        "scoped.toml",
+        "version = 1\n[[symbol]]\nname = 'select'\nmode = 'asm'\nno_branches = true\n\
+         [[symbol]]\nname = 'select'\nmode = 'linked'\nforbid_division = true\n\
+         [[symbol]]\nname = 'other'\narch = 'aarch64'\nno_branches = true\n",
+    );
+    gate(&["asm", "--policy", &scoped, "--target", X86, &clean])
+        .expect_exit(0)
+        .expect_text("policy entries outside this run (2):")
+        .expect_text("`select` (policy line 6, mode = \"linked\")")
+        .expect_text("`other` (policy line 10, arch = \"aarch64\")");
+
+    // Every entry belongs to the other mode: nothing to check is not a pass.
+    let linked_only = write(
+        &dir,
+        "linked-only.toml",
+        "version = 1\n[[symbol]]\nname = 'select'\nmode = 'linked'\nno_branches = true\n",
+    );
+    gate(&["asm", "--policy", &linked_only, "--target", X86, &clean])
+        .expect_exit(2)
+        .expect_text("no policy entry applies to this run");
+
+    // Every symbol was allowed to be absent, and every one is: still not a pass.
+    let all_absent = write(
+        &dir,
+        "absent.toml",
+        "version = 1\n[[symbol]]\nname = 'gone'\nno_branches = true\nallow_inlined = true\n",
+    );
+    gate(&["asm", "--policy", &all_absent, "--target", X86, &clean])
+        .expect_exit(2)
+        .expect_text(
+            "gone: not present in assembly, not checked (inlined or removed; allow_inlined = true",
+        )
+        .expect_text("no symbol was checked");
+}
+
+#[test]
+fn data_inside_a_function_is_an_inspection_error() {
+    let dir = scratch("cli-data");
+    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let text = "\t.text\n\t.type\tselect,@function\nselect:\n\tmovq\t%rdi, %rax\n\t.byte\t0x48, 0xf7, 0xf6\n\tretq\n\t.size\tselect, .-select\n";
+    let hidden = write(&dir, "hidden.s", text);
+    gate(&["asm", "--policy", &policy, "--target", X86, &hidden])
+        .expect_exit(2)
+        .expect_text("`.byte` puts bytes in the function that are not decoded as instructions");
+}
+
+#[test]
+fn intel_syntax_assembly_is_refused() {
+    let dir = scratch("cli-intel");
+    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let text = "\t.intel_syntax noprefix\n\t.text\nselect:\n\tmov\trax, rdi\n\tret\n";
+    let intel = write(&dir, "intel.s", text);
+    gate(&["asm", "--policy", &policy, "--target", X86, &intel])
+        .expect_exit(2)
+        .expect_text("x86-64 assembly is read in AT&T syntax only")
+        .expect_no_text("PASS");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_or_failing_disassembler_exits_two() {
+    use support::script;
+    let dir = scratch("cli-objdump");
+    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let artifact = write(&dir, "artifact.bin", "not really an object file");
+    let nowhere = dir.join("no-objdump").to_str().unwrap().to_owned();
+
+    gate(&[
+        "linked",
+        "--policy",
+        &policy,
+        "--target",
+        X86,
+        "--objdump",
+        &nowhere,
+        &artifact,
+    ])
+    .expect_exit(2)
+    .expect_text("does not exist");
+    gate_with(
+        &["linked", "--policy", &policy, "--target", X86, &artifact],
+        &[("CT_GATE_OBJDUMP", &nowhere)],
+    )
+    .expect_exit(2)
+    .expect_text("CT_GATE_OBJDUMP does not exist");
+
+    let failing = script(&dir, "failing.sh", "echo 'boom: cannot open' >&2\nexit 3");
+    gate(&[
+        "linked",
+        "--policy",
+        &policy,
+        "--target",
+        X86,
+        "--objdump",
+        &failing,
+        &artifact,
+    ])
+    .expect_exit(2)
+    .expect_text("the disassembler failed")
+    .expect_text("boom");
+
+    // It exits 0 but warns: the listing may be incomplete, so no pass.
+    let warning = script(
+        &dir,
+        "warning.sh",
+        "case \"$1\" in --version) echo 'fake version 1';; *) echo 'warning: section truncated' >&2;; esac",
+    );
+    gate(&[
+        "linked",
+        "--policy",
+        &policy,
+        "--target",
+        X86,
+        "--objdump",
+        &warning,
+        &artifact,
+    ])
+    .expect_exit(2)
+    .expect_text("the disassembler reported a problem")
+    .expect_text("section truncated");
+
+    // It prints nothing at all.
+    let silent = script(
+        &dir,
+        "silent.sh",
+        "case \"$1\" in --version) echo 'fake version 1';; esac",
+    );
+    gate(&[
+        "linked",
+        "--policy",
+        &policy,
+        "--target",
+        X86,
+        "--objdump",
+        &silent,
+        &artifact,
+    ])
+    .expect_exit(2)
+    .expect_text("no `file format` line");
+
+    // A real file that is not an object file, given to the real disassembler.
+    let real = gate(&["linked", "--policy", &policy, "--target", X86, &artifact]);
+    real.expect_exit(2).expect_no_text("PASS");
+}

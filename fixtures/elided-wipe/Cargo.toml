@@ -1,0 +1,22 @@
+[package]
+name = "consumer-elided-wipe"
+description = "Fixture consumer: fixture_mix_and_wipe has its wipe optimized away"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "consumer_elided_wipe"
+
+[[bin]]
+name = "consumer-elided-wipe"
+path = "src/main.rs"
+
+[features]
+# Adds a panic handler so the library alone builds as a freestanding
+# staticlib (see scripts/regen-aarch64-captures.sh).
+freestanding = []
+
+[dependencies]
+ct-prims = { path = "../ct-prims" }

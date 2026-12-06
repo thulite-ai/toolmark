@@ -1,0 +1,1862 @@
+//! The rules, applied to one [`Body`] at a time.
+//!
+//! Every rule reads instructions and nothing else, so each result is a
+//! statement about the instructions listed in the report:
+//!
+//! - `forbid_division`: no integer division instruction and no call to a
+//!   division routine of the compiler's support library.
+//! - `forbid_mnemonics`: none of the listed mnemonics.
+//! - `no_branches`: no conditional branch and no indirect jump.
+//! - `require_wipe`: at least the stated number of zeroing stores and wipe
+//!   calls, each of which the report lists.
+//!
+//! The wipe rule reads the body top to bottom once. It knows a register
+//! holds zero only from instructions since the last point where control can
+//! join from elsewhere, and it does not follow calls. It can tell that a
+//! store writes zero. It cannot tell what the store overwrites.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use crate::demangle::{plain_target, spellings};
+use crate::model::{Arch, Body, Format, Insn, Mode};
+use crate::policy::SymbolRule;
+
+/// The result of one rule on one symbol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// The policy key of the rule.
+    pub rule: &'static str,
+    /// Whether the rule held.
+    pub passed: bool,
+    /// One line saying what was counted.
+    pub summary: String,
+    /// The instructions the result rests on, one per line.
+    pub observed: Vec<String>,
+}
+
+/// One instruction that breaks a rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// The symbol, as shown in the report.
+    pub symbol: String,
+    /// The policy key of the rule.
+    pub rule: &'static str,
+    /// Where the instruction is: an address, or a file and line.
+    pub at: String,
+    /// The instruction, mnemonic then operands.
+    pub instruction: String,
+    /// What is wrong with it.
+    pub detail: String,
+}
+
+/// Everything the rules of one policy entry say about one body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// One result per rule the entry turns on.
+    pub checks: Vec<Check>,
+    /// Every instruction that breaks a rule.
+    pub findings: Vec<Finding>,
+}
+
+const X86_DIVISION: &[&str] = &[
+    "div", "divb", "divw", "divl", "divq", "idiv", "idivb", "idivw", "idivl", "idivq",
+];
+
+const AARCH64_DIVISION: &[&str] = &["udiv", "sdiv"];
+
+/// Division and remainder routines of compiler support libraries.
+const DIVISION_ROUTINES: &[&str] = &[
+    "__udivti3",
+    "__divti3",
+    "__umodti3",
+    "__modti3",
+    "__udivmodti4",
+    "__divmodti4",
+    "__udivdi3",
+    "__divdi3",
+    "__umoddi3",
+    "__moddi3",
+    "__udivmoddi4",
+    "__divmoddi4",
+    "__udivsi3",
+    "__divsi3",
+    "__umodsi3",
+    "__modsi3",
+    "__udivmodsi4",
+    "__divmodsi4",
+    "__aeabi_uidiv",
+    "__aeabi_idiv",
+    "__aeabi_uidivmod",
+    "__aeabi_idivmod",
+    "__aeabi_uldivmod",
+    "__aeabi_ldivmod",
+];
+
+/// How an instruction can make control flow depend on data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchKind {
+    /// A branch taken or not depending on flags or a register.
+    Conditional,
+    /// A jump to an address held in a register or in memory.
+    IndirectJump,
+    /// A call to an address held in a register or non-GOT memory slot.
+    IndirectCall,
+    /// A repeated string instruction that stops early depending on the data
+    /// it reads (`repe cmpsb`, `repne scasb`).
+    ConditionalRepeat,
+}
+
+/// The last word of a mnemonic, which is the instruction itself when a
+/// prefix such as `rep` or `lock` was joined in front of it.
+fn base_mnemonic(mnemonic: &str) -> &str {
+    mnemonic.rsplit(' ').next().unwrap_or(mnemonic)
+}
+
+/// Whether an x86-64 `*...` indirect target goes through a verified linker GOT
+/// slot rather than a register, jump table, or mutable memory pointer.
+fn is_fixed_got_slot(insn: &Insn) -> bool {
+    insn.operands.contains("(%rip)") && insn.slot_symbol.is_some()
+}
+
+/// Classifies `insn` as a conditional branch, indirect jump, indirect call, or
+/// neither.
+///
+/// A jump or call through a verified linker GOT slot (`*sym@GOTPCREL(%rip)` or
+/// a resolved dynamic-relocation slot) goes to one fixed symbol whatever the
+/// data is, so it is not classified as data-dependent indirect control flow.
+#[must_use]
+pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
+    let mnemonic = base_mnemonic(&insn.mnemonic);
+    match arch {
+        Arch::X86_64 => {
+            let stops_on_data = ["repe ", "repz ", "repne ", "repnz "]
+                .iter()
+                .any(|prefix| insn.mnemonic.starts_with(prefix));
+            if stops_on_data {
+                Some(BranchKind::ConditionalRepeat)
+            } else if mnemonic.starts_with("jmp") {
+                let through_register_or_table =
+                    insn.operands.starts_with('*') && !is_fixed_got_slot(insn);
+                through_register_or_table.then_some(BranchKind::IndirectJump)
+            } else if mnemonic.starts_with("call") {
+                let through_register_or_slot =
+                    insn.operands.starts_with('*') && !is_fixed_got_slot(insn);
+                through_register_or_slot.then_some(BranchKind::IndirectCall)
+            } else if (mnemonic.starts_with('j') || mnemonic.starts_with("loop"))
+                && mnemonic.bytes().all(|b| b.is_ascii_lowercase())
+            {
+                Some(BranchKind::Conditional)
+            } else {
+                None
+            }
+        }
+        Arch::Aarch64 => {
+            // Every mnemonic that starts with `cb` is a compare-and-branch.
+            if mnemonic.starts_with("b.")
+                || mnemonic.starts_with("bc.")
+                || mnemonic.starts_with("cb")
+                || matches!(mnemonic, "tbz" | "tbnz")
+            {
+                Some(BranchKind::Conditional)
+            } else if matches!(mnemonic, "br" | "braa" | "brab" | "braaz" | "brabz") {
+                Some(BranchKind::IndirectJump)
+            } else if matches!(mnemonic, "blr" | "blraa" | "blrab" | "blraaz" | "blrabz") {
+                Some(BranchKind::IndirectCall)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Whether an instruction with this mnemonic names a code address to go to:
+/// a branch, a jump or a call.
+#[must_use]
+pub fn takes_code_target(arch: Arch, mnemonic: &str) -> bool {
+    let base = mnemonic.rsplit(' ').next().unwrap_or(mnemonic);
+    match arch {
+        Arch::X86_64 => {
+            base.starts_with('j') || base.starts_with("call") || base.starts_with("loop")
+        }
+        Arch::Aarch64 => {
+            matches!(base, "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz")
+                || base.starts_with("b.")
+                || base.starts_with("bc.")
+        }
+    }
+}
+
+/// Whether `insn` transfers control to another function and comes back.
+fn is_call(arch: Arch, insn: &Insn) -> bool {
+    let mnemonic = base_mnemonic(&insn.mnemonic);
+    match arch {
+        Arch::X86_64 => mnemonic.starts_with("call"),
+        Arch::Aarch64 => matches!(
+            mnemonic,
+            "bl" | "blr" | "blraa" | "blrab" | "blraaz" | "blrabz"
+        ),
+    }
+}
+
+/// Whether `insn` is an unconditional jump (which is a tail call when it
+/// leaves the body).
+fn is_jump(arch: Arch, insn: &Insn) -> bool {
+    let mnemonic = base_mnemonic(&insn.mnemonic);
+    match arch {
+        Arch::X86_64 => mnemonic.starts_with("jmp"),
+        Arch::Aarch64 => matches!(mnemonic, "b" | "br"),
+    }
+}
+
+/// Why `rule` cannot be checked in `mode` at all, if it cannot.
+#[must_use]
+pub fn unsupported_in_mode(rule: &SymbolRule, mode: Mode) -> Option<String> {
+    (mode == Mode::Linked && rule.min_barriers > 0).then(|| {
+        format!(
+            "`{}`: `min_barriers` counts inline-assembly markers, which a linked artifact does not keep; scope this entry with mode = \"asm\"",
+            rule.selector
+        )
+    })
+}
+
+/// Applies every rule `rule` turns on to `body`. `shown` is the symbol name
+/// to use in findings.
+#[must_use]
+pub fn check(arch: Arch, format: Format, body: &Body, rule: &SymbolRule, shown: &str) -> Outcome {
+    let mut outcome = Outcome::default();
+    if rule.forbid_division {
+        division(arch, format, body, shown, &mut outcome);
+    }
+    if !rule.forbid_mnemonics.is_empty() {
+        mnemonics(body, rule, shown, &mut outcome);
+    }
+    if rule.no_branches {
+        branches(arch, body, rule, shown, &mut outcome);
+    }
+    if rule.require_wipe {
+        wipe(arch, format, body, rule, shown, &mut outcome);
+    }
+    outcome
+}
+
+fn finding(shown: &str, rule: &'static str, insn: &Insn, detail: impl Into<String>) -> Finding {
+    Finding {
+        symbol: shown.to_owned(),
+        rule,
+        at: insn.at.clone(),
+        instruction: insn.text(),
+        detail: detail.into(),
+    }
+}
+
+fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
+    let named = [insn.target_symbol.as_deref(), insn.slot_symbol.as_deref()];
+    for raw in named.into_iter().flatten() {
+        let plain = plain_target(raw);
+        let plain = match format {
+            Format::MachO => plain.strip_prefix('_').unwrap_or(plain),
+            Format::Elf => plain,
+        };
+        if let Some(found) = DIVISION_ROUTINES.iter().find(|name| **name == plain) {
+            return Some(found);
+        }
+    }
+    insn.operands
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find_map(|token| {
+            let token = match format {
+                Format::MachO => token.strip_prefix('_').unwrap_or(token),
+                Format::Elf => token,
+            };
+            DIVISION_ROUTINES
+                .iter()
+                .copied()
+                .find(|name| *name == token)
+        })
+}
+
+fn division(arch: Arch, format: Format, body: &Body, shown: &str, outcome: &mut Outcome) {
+    let hardware = match arch {
+        Arch::X86_64 => X86_DIVISION,
+        Arch::Aarch64 => AARCH64_DIVISION,
+    };
+    let before = outcome.findings.len();
+    for insn in &body.insns {
+        if hardware.contains(&base_mnemonic(&insn.mnemonic)) {
+            outcome.findings.push(finding(
+                shown,
+                "forbid_division",
+                insn,
+                "integer division instruction",
+            ));
+        } else if let Some(routine) = division_routine(format, insn) {
+            outcome.findings.push(finding(
+                shown,
+                "forbid_division",
+                insn,
+                format!("reference to the division routine `{routine}`"),
+            ));
+        }
+    }
+    let found = outcome.findings.len().saturating_sub(before);
+    outcome.checks.push(Check {
+        rule: "forbid_division",
+        passed: found == 0,
+        summary: format!(
+            "{found} division instructions or division-routine calls in {} instructions",
+            body.insns.len()
+        ),
+        observed: Vec::new(),
+    });
+}
+
+fn mnemonics(body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome) {
+    let before = outcome.findings.len();
+    for insn in &body.insns {
+        let listed = rule
+            .forbid_mnemonics
+            .iter()
+            .any(|m| *m == insn.mnemonic || m == base_mnemonic(&insn.mnemonic));
+        if listed {
+            outcome.findings.push(finding(
+                shown,
+                "forbid_mnemonics",
+                insn,
+                "mnemonic listed in forbid_mnemonics",
+            ));
+        }
+    }
+    let found = outcome.findings.len().saturating_sub(before);
+    outcome.checks.push(Check {
+        rule: "forbid_mnemonics",
+        passed: found == 0,
+        summary: format!(
+            "{found} uses of [{}] in {} instructions",
+            rule.forbid_mnemonics.join(", "),
+            body.insns.len()
+        ),
+        observed: Vec::new(),
+    });
+}
+
+fn branches(arch: Arch, body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome) {
+    let before = outcome.findings.len();
+    let mut back_edges = Vec::new();
+    for (idx, insn) in body.insns.iter().enumerate() {
+        match branch_kind(arch, insn) {
+            Some(BranchKind::Conditional) => {
+                let backward = insn.target_local.is_some_and(|target| target < idx);
+                if rule.allow_loop_back_edges && backward {
+                    back_edges.push(format!("loop back-edge at {}: {}", insn.at, insn.text()));
+                } else {
+                    outcome.findings.push(finding(
+                        shown,
+                        "no_branches",
+                        insn,
+                        "conditional branch",
+                    ));
+                }
+            }
+            Some(BranchKind::IndirectJump) => {
+                outcome
+                    .findings
+                    .push(finding(shown, "no_branches", insn, "indirect jump"));
+            }
+            Some(BranchKind::IndirectCall) => {
+                outcome
+                    .findings
+                    .push(finding(shown, "no_branches", insn, "indirect call"));
+            }
+            Some(BranchKind::ConditionalRepeat) => {
+                outcome.findings.push(finding(
+                    shown,
+                    "no_branches",
+                    insn,
+                    "repeat that stops early depending on data",
+                ));
+            }
+            None => {}
+        }
+    }
+    let found = outcome.findings.len().saturating_sub(before);
+    let mut summary = format!(
+        "{found} conditional branches or indirect jumps in {} instructions",
+        body.insns.len()
+    );
+    if rule.allow_loop_back_edges {
+        let _ = write!(summary, "; {} loop back-edges accepted", back_edges.len());
+    }
+    outcome.checks.push(Check {
+        rule: "no_branches",
+        passed: found == 0,
+        summary,
+        observed: back_edges,
+    });
+}
+
+/// What one pass over a body found for the wipe rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WipeScan {
+    /// Stores of zero to memory.
+    zero_stores: Vec<String>,
+    /// Calls counted as wipes.
+    wipe_calls: Vec<String>,
+    /// Things seen and not counted, with the reason.
+    notes: Vec<String>,
+}
+
+fn wipe(
+    arch: Arch,
+    format: Format,
+    body: &Body,
+    rule: &SymbolRule,
+    shown: &str,
+    outcome: &mut Outcome,
+) {
+    let scan = match arch {
+        Arch::X86_64 => scan_x86_64(format, body, rule),
+        Arch::Aarch64 => scan_aarch64(format, body, rule),
+    };
+    let ops = scan.zero_stores.len().saturating_add(scan.wipe_calls.len());
+    let floor = usize::try_from(rule.min_wipe_ops).unwrap_or(usize::MAX);
+    let barrier_floor = usize::try_from(rule.min_barriers).unwrap_or(usize::MAX);
+    let ops_ok = ops >= floor;
+    let barriers_ok = body.barriers >= barrier_floor;
+    let mut summary = format!(
+        "{} zeroing stores and {} wipe calls observed; the floor is {floor}",
+        scan.zero_stores.len(),
+        scan.wipe_calls.len()
+    );
+    if rule.min_barriers > 0 {
+        let _ = write!(
+            summary,
+            "; {} inline-assembly barriers observed, the floor is {barrier_floor}",
+            body.barriers
+        );
+    }
+    let start = body
+        .insns
+        .first()
+        .map_or_else(String::new, |i| i.at.clone());
+    if !ops_ok {
+        outcome.findings.push(Finding {
+            symbol: shown.to_owned(),
+            rule: "require_wipe",
+            at: start.clone(),
+            instruction: format!("(whole body, {} instructions)", body.insns.len()),
+            detail: format!(
+                "{} zeroing stores and {} wipe calls observed, below the floor of {floor}",
+                scan.zero_stores.len(),
+                scan.wipe_calls.len()
+            ),
+        });
+    }
+    if !barriers_ok {
+        outcome.findings.push(Finding {
+            symbol: shown.to_owned(),
+            rule: "require_wipe",
+            at: start,
+            instruction: format!("(whole body, {} instructions)", body.insns.len()),
+            detail: format!(
+                "{} inline-assembly barriers observed, below the floor of {barrier_floor}",
+                body.barriers
+            ),
+        });
+    }
+    let mut observed = scan.zero_stores;
+    observed.extend(scan.wipe_calls);
+    observed.extend(scan.notes);
+    outcome.checks.push(Check {
+        rule: "require_wipe",
+        passed: ops_ok && barriers_ok,
+        summary,
+        observed,
+    });
+}
+
+/// What a call does for the wipe rule.
+enum CallKind {
+    /// `memset` or a routine with the same arguments: a wipe when the fill
+    /// value is zero.
+    Memset,
+    /// A routine that always writes zeros.
+    Zeroing(&'static str),
+    /// A function the policy lists in `wipe_calls`.
+    Listed,
+    /// Anything else.
+    Other,
+}
+
+fn call_kind(format: Format, rule: &SymbolRule, raw: &str) -> CallKind {
+    let names = spellings(plain_target(raw), format);
+    let has = |wanted: &str| names.iter().any(|name| name == wanted);
+    if has("memset") || has("explicit_memset") {
+        return CallKind::Memset;
+    }
+    for zeroing in ["bzero", "__bzero", "explicit_bzero"] {
+        if has(zeroing) {
+            return CallKind::Zeroing(zeroing);
+        }
+    }
+    if rule.wipe_calls.iter().any(|listed| has(listed)) {
+        return CallKind::Listed;
+    }
+    CallKind::Other
+}
+
+/// Records a call for the wipe rule. `fill_is_zero` says whether the
+/// register that carries `memset`'s fill value is known to hold zero.
+fn record_call(
+    format: Format,
+    rule: &SymbolRule,
+    insn: &Insn,
+    callee: &str,
+    fill_is_zero: bool,
+    scan: &mut WipeScan,
+) {
+    let listed = rule.wipe_calls.iter().any(|listed| {
+        spellings(plain_target(callee), format)
+            .iter()
+            .any(|name| name == listed)
+    });
+    let line = |why: &str| {
+        format!(
+            "wipe call at {}: {} -> {} ({why})",
+            insn.at,
+            insn.text(),
+            crate::demangle::display(plain_target(callee), format)
+        )
+    };
+    match call_kind(format, rule, callee) {
+        CallKind::Memset if fill_is_zero => {
+            scan.wipe_calls.push(line("memset with a zero fill value"));
+        }
+        CallKind::Memset if listed => scan.wipe_calls.push(line("listed in wipe_calls")),
+        CallKind::Memset => scan.notes.push(format!(
+            "not counted: call to memset at {}: the fill value is not shown to be zero",
+            insn.at
+        )),
+        CallKind::Zeroing(name) => scan.wipe_calls.push(line(&format!("{name} writes zeros"))),
+        CallKind::Listed => scan.wipe_calls.push(line("listed in wipe_calls")),
+        CallKind::Other => {}
+    }
+}
+
+fn split_operands(operands: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0_u32;
+    let mut start = 0_usize;
+    for (idx, ch) in operands.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth = depth.saturating_add(1),
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(operands.get(start..idx).unwrap_or("").trim());
+                start = idx.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    let tail = operands.get(start..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+/// Whether `text` (after its `$` or `#` marker) is the number zero.
+fn is_zero_number(text: &str) -> bool {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b == b'0')
+}
+
+// ---------------------------------------------------------------- x86-64
+
+const X86_GPR_GROUPS: &[&[&str]] = &[
+    &["%rax", "%eax", "%ax", "%al", "%ah"],
+    &["%rbx", "%ebx", "%bx", "%bl", "%bh"],
+    &["%rcx", "%ecx", "%cx", "%cl", "%ch"],
+    &["%rdx", "%edx", "%dx", "%dl", "%dh"],
+    &["%rsi", "%esi", "%si", "%sil"],
+    &["%rdi", "%edi", "%di", "%dil"],
+    &["%rbp", "%ebp", "%bp", "%bpl"],
+    &["%rsp", "%esp", "%sp", "%spl"],
+    &["%r8", "%r8d", "%r8w", "%r8b"],
+    &["%r9", "%r9d", "%r9w", "%r9b"],
+    &["%r10", "%r10d", "%r10w", "%r10b"],
+    &["%r11", "%r11d", "%r11w", "%r11b"],
+    &["%r12", "%r12d", "%r12w", "%r12b"],
+    &["%r13", "%r13d", "%r13w", "%r13b"],
+    &["%r14", "%r14d", "%r14w", "%r14b"],
+    &["%r15", "%r15d", "%r15w", "%r15b"],
+];
+
+const X86_CALLER_SAVED: &[&str] = &[
+    "%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11",
+];
+
+/// Instructions that write registers their operands do not name. After one
+/// of them nothing is assumed about any register.
+const X86_IMPLICIT_WRITERS: &[&str] = &[
+    "mul",
+    "div",
+    "idiv",
+    "cltd",
+    "cqto",
+    "cwtd",
+    "cbtw",
+    "cwtl",
+    "cltq",
+    "cdq",
+    "cqo",
+    "cdqe",
+    "cwde",
+    "cbw",
+    "cwd",
+    "cpuid",
+    "rdtsc",
+    "rdtscp",
+    "syscall",
+    "sysenter",
+    "xgetbv",
+    "cmpxchg",
+    "cmpxchg8b",
+    "cmpxchg16b",
+    "xadd",
+    "xchg",
+    "movs",
+    "lods",
+    "scas",
+    "cmps",
+    "mulx",
+    "enter",
+    "leave",
+    "rdrand",
+    "rdseed",
+    "pcmpestri",
+    "pcmpistri",
+    "pcmpestrm",
+    "pcmpistrm",
+    "popf",
+    "lahf",
+    "vzeroall",
+    "fxrstor",
+    "fxrstor64",
+    "xrstor",
+    "xrstor64",
+    "xrstors",
+    "xrstors64",
+    "frstor",
+    "xlat",
+    "rdmsr",
+    "rdpmc",
+];
+
+/// Instructions that write no general or vector register.
+const X86_NON_WRITERS: &[&str] = &[
+    "cmp",
+    "test",
+    "push",
+    "nop",
+    "ret",
+    "bt",
+    "ucomiss",
+    "ucomisd",
+    "comiss",
+    "comisd",
+    "vucomiss",
+    "vucomisd",
+    "vcomiss",
+    "vcomisd",
+    "mfence",
+    "lfence",
+    "sfence",
+    "pause",
+    "ud2",
+    "endbr64",
+    "int3",
+    "hlt",
+    "prefetcht0",
+    "prefetcht1",
+    "prefetcht2",
+    "prefetchnta",
+    "prefetchw",
+    "clflush",
+    "clflushopt",
+    "vzeroupper",
+];
+
+fn x86_vector_index(reg: &str) -> Option<&str> {
+    let idx = reg
+        .strip_prefix("%xmm")
+        .or_else(|| reg.strip_prefix("%ymm"))
+        .or_else(|| reg.strip_prefix("%zmm"))?;
+    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some(idx)
+}
+
+fn x86_is_register(operand: &str) -> bool {
+    operand.starts_with('%') && !operand.contains(':') && !operand.contains('(')
+}
+
+fn x86_is_memory(operand: &str) -> bool {
+    !operand.is_empty() && !operand.starts_with('$') && !x86_is_register(operand)
+}
+
+fn x86_is_zero_immediate(operand: &str) -> bool {
+    operand.strip_prefix('$').is_some_and(is_zero_number)
+}
+
+/// Strips the size suffix of an AT&T mnemonic that has one of `stems`.
+fn x86_stem<'a>(mnemonic: &'a str, stems: &[&'a str]) -> Option<&'a str> {
+    stems.iter().copied().find(|stem| {
+        mnemonic == *stem
+            || mnemonic
+                .strip_prefix(stem)
+                .is_some_and(|suffix| matches!(suffix, "b" | "w" | "l" | "q"))
+    })
+}
+
+#[derive(Default)]
+struct X86State {
+    /// Registers known to hold zero.
+    zero: BTreeSet<String>,
+    /// Registers known to hold the address of a named function.
+    symbols: BTreeMap<String, String>,
+}
+
+impl X86State {
+    fn forget(&mut self, reg: &str) {
+        if let Some(group) = X86_GPR_GROUPS.iter().find(|group| group.contains(&reg)) {
+            for alias in *group {
+                self.zero.remove(*alias);
+                self.symbols.remove(*alias);
+            }
+        } else if let Some(idx) = x86_vector_index(reg) {
+            for width in ["%xmm", "%ymm", "%zmm"] {
+                self.zero.remove(&format!("{width}{idx}"));
+            }
+        } else {
+            self.zero.remove(reg);
+            self.symbols.remove(reg);
+        }
+    }
+
+    fn forget_all(&mut self) {
+        self.zero.clear();
+        self.symbols.clear();
+    }
+
+    /// Records that `reg` was just written with zero. `full_vector` says the
+    /// write was VEX- or EVEX-encoded, which clears the whole vector
+    /// register and not only the part named.
+    fn set_zero(&mut self, reg: &str, full_vector: bool) {
+        self.forget(reg);
+        if let Some(group) = X86_GPR_GROUPS.iter().find(|group| group.contains(&reg)) {
+            // Writing the 32- or 64-bit name clears the whole register.
+            if group.first() == Some(&reg) || group.get(1) == Some(&reg) {
+                for alias in *group {
+                    self.zero.insert((*alias).to_owned());
+                }
+            } else {
+                self.zero.insert(reg.to_owned());
+            }
+        } else if let Some(idx) = x86_vector_index(reg) {
+            let widths: &[&str] = if full_vector || reg.starts_with("%zmm") {
+                &["%xmm", "%ymm", "%zmm"]
+            } else if reg.starts_with("%ymm") {
+                &["%xmm", "%ymm"]
+            } else {
+                &["%xmm"]
+            };
+            for width in widths {
+                self.zero.insert(format!("{width}{idx}"));
+            }
+        } else {
+            self.zero.insert(reg.to_owned());
+        }
+    }
+
+    fn is_zero(&self, reg: &str) -> bool {
+        self.zero.contains(reg)
+    }
+}
+
+const X86_VECTOR_MOVES: &[&str] = &[
+    "movups",
+    "movaps",
+    "movupd",
+    "movapd",
+    "movdqu",
+    "movdqa",
+    "movntdq",
+    "movntps",
+    "movntpd",
+    "vmovups",
+    "vmovaps",
+    "vmovupd",
+    "vmovapd",
+    "vmovdqu",
+    "vmovdqa",
+    "vmovdqu8",
+    "vmovdqu16",
+    "vmovdqu32",
+    "vmovdqu64",
+    "vmovdqa32",
+    "vmovdqa64",
+    "vmovntdq",
+    "vmovntps",
+    "vmovntpd",
+];
+
+const X86_XORS: &[&str] = &[
+    "xorps", "xorpd", "pxor", "vxorps", "vxorpd", "vpxor", "vpxord", "vpxorq",
+];
+
+fn x86_stos_accumulator(mnemonic: &str) -> Option<&'static str> {
+    match mnemonic {
+        "stosb" => Some("%al"),
+        "stosw" => Some("%ax"),
+        "stosl" | "stosd" => Some("%eax"),
+        "stosq" => Some("%rax"),
+        _ => None,
+    }
+}
+
+fn x86_is_stack_probe(prev: Option<&Insn>, insn: &Insn) -> bool {
+    let Some(prev) = prev else { return false };
+    if x86_stem(base_mnemonic(&prev.mnemonic), &["sub"]).is_none() {
+        return false;
+    }
+    let prev_ops = split_operands(&prev.operands);
+    let grows_by_a_page = matches!(prev_ops.first().copied(), Some("$4096" | "$0x1000"))
+        && prev_ops.get(1).copied() == Some("%rsp");
+    let ops = split_operands(&insn.operands);
+    grows_by_a_page
+        && ops.first().copied().is_some_and(x86_is_zero_immediate)
+        && ops.get(1).copied() == Some("(%rsp)")
+}
+
+/// The function a call or jump goes to, when the body shows it.
+fn x86_callee(insn: &Insn, state: &X86State) -> Option<String> {
+    if let Some(target) = &insn.target_symbol {
+        return Some(target.clone());
+    }
+    let through = insn.operands.strip_prefix('*')?;
+    if through.contains("(%rip)") {
+        return insn.slot_symbol.clone();
+    }
+    state.symbols.get(through.trim()).cloned()
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass with one arm per instruction family reads best in one place"
+)]
+fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
+    let mut scan = WipeScan::default();
+    let mut state = X86State::default();
+    let mut prev: Option<&Insn> = None;
+    for (idx, insn) in body.insns.iter().enumerate() {
+        if body.join_points.contains(&idx) {
+            state.forget_all();
+        }
+        let before = prev;
+        prev = Some(insn);
+        let mnemonic = base_mnemonic(&insn.mnemonic);
+        let repeated = insn.mnemonic.starts_with("rep");
+        let ops = split_operands(&insn.operands);
+        let store = |what: &str| format!("{what} at {}: {}", insn.at, insn.text());
+
+        if let Some(accumulator) = x86_stos_accumulator(mnemonic) {
+            if state.is_zero(accumulator) {
+                scan.zero_stores.push(store("zeroing store"));
+            }
+            state.forget("%rdi");
+            if repeated {
+                state.forget("%rcx");
+            }
+            continue;
+        }
+
+        if is_call(Arch::X86_64, insn) || is_jump(Arch::X86_64, insn) {
+            let leaves = is_call(Arch::X86_64, insn) || insn.target_local.is_none();
+            if leaves && let Some(callee) = x86_callee(insn, &state) {
+                let fill_is_zero = state.is_zero("%esi");
+                record_call(format, rule, insn, &callee, fill_is_zero, &mut scan);
+            }
+            if is_call(Arch::X86_64, insn) {
+                state.zero.clear();
+                for reg in X86_CALLER_SAVED {
+                    state.forget(reg);
+                }
+            }
+            continue;
+        }
+
+        if x86_stem(mnemonic, &["mov"]).is_some() || mnemonic == "movabsq" || mnemonic == "movd" {
+            let (Some(&src), Some(&dst)) = (ops.first(), ops.get(1)) else {
+                state.forget_all();
+                continue;
+            };
+            if x86_is_memory(dst) {
+                let zero = x86_is_zero_immediate(src) || state.is_zero(src);
+                if zero && !x86_is_stack_probe(before, insn) {
+                    scan.zero_stores.push(store("zeroing store"));
+                }
+            } else if x86_is_register(dst) {
+                if x86_is_zero_immediate(src) || state.is_zero(src) {
+                    state.set_zero(dst, false);
+                } else {
+                    state.forget(dst);
+                    if let Some(symbol) = &insn.slot_symbol {
+                        state.symbols.insert(dst.to_owned(), symbol.clone());
+                    }
+                }
+            }
+            continue;
+        }
+
+        if x86_stem(mnemonic, &["and"]).is_some()
+            && let (Some(&src), Some(&dst)) = (ops.first(), ops.get(1))
+            && x86_is_zero_immediate(src)
+        {
+            if x86_is_memory(dst) {
+                scan.zero_stores.push(store("zeroing store"));
+            } else {
+                state.set_zero(dst, false);
+            }
+            continue;
+        }
+
+        if X86_VECTOR_MOVES.contains(&mnemonic)
+            && let (Some(&src), Some(&dst)) = (ops.first(), ops.get(1))
+        {
+            if x86_is_memory(dst) {
+                if state.is_zero(src) {
+                    scan.zero_stores.push(store("zeroing store"));
+                }
+            } else if state.is_zero(src) {
+                state.set_zero(dst, mnemonic.starts_with('v'));
+            } else {
+                state.forget(dst);
+            }
+            continue;
+        }
+
+        if x86_stem(mnemonic, &["xor", "sub"]).is_some() || X86_XORS.contains(&mnemonic) {
+            let same = match ops.as_slice() {
+                [a, b] | [a, b, _] => a == b,
+                _ => false,
+            };
+            if let Some(&dst) = ops.last() {
+                if same && x86_is_register(dst) {
+                    state.set_zero(dst, mnemonic.starts_with('v'));
+                } else if x86_is_register(dst) {
+                    state.forget(dst);
+                }
+            }
+            continue;
+        }
+
+        let stem_matches = |list: &[&str]| {
+            list.iter().any(|stem| {
+                mnemonic == *stem
+                    || mnemonic
+                        .strip_prefix(stem)
+                        .is_some_and(|suffix| matches!(suffix, "b" | "w" | "l" | "q"))
+            })
+        };
+        if mnemonic.starts_with("loop") {
+            // `loop` counts down in %rcx.
+            state.forget("%rcx");
+            continue;
+        }
+        if branch_kind(Arch::X86_64, insn).is_some() || stem_matches(X86_NON_WRITERS) {
+            continue;
+        }
+        let one_operand_multiply = mnemonic.starts_with("imul") && ops.len() == 1;
+        if repeated || one_operand_multiply || stem_matches(X86_IMPLICIT_WRITERS) {
+            state.forget_all();
+            continue;
+        }
+        if ops.len() == 1 {
+            if let Some(&only) = ops.first()
+                && x86_is_register(only)
+            {
+                state.forget(only);
+            }
+            continue;
+        }
+        if let Some(&dst) = ops.last()
+            && x86_is_register(dst)
+        {
+            state.forget(dst);
+        }
+    }
+    scan
+}
+
+// ---------------------------------------------------------------- AArch64
+
+/// The register a name refers to: `g<n>` for `x<n>` and `w<n>`, `v<n>` for
+/// every view of vector register `n`.
+fn aarch64_key(reg: &str) -> Option<String> {
+    let base = reg.split('.').next()?.trim();
+    if matches!(base, "xzr" | "wzr" | "sp" | "wsp") {
+        return None;
+    }
+    let numbered = |prefixes: &[char]| {
+        prefixes.iter().find_map(|prefix| {
+            base.strip_prefix(*prefix)
+                .filter(|num| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    if let Some(num) = numbered(&['x', 'w']) {
+        return Some(format!("g{num}"));
+    }
+    numbered(&['v', 'q', 'd', 's', 'h', 'b']).map(|num| format!("v{num}"))
+}
+
+const AARCH64_STORES: &[&str] = &[
+    "str", "strb", "strh", "stur", "sturb", "sturh", "stp", "stnp", "stlr", "stlrb", "stlrh",
+];
+
+const AARCH64_NON_WRITERS: &[&str] = &[
+    "cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "ret", "nop", "dmb", "dsb",
+    "isb", "yield", "prfm", "prfum", "hint", "bti", "msr", "brk", "udf",
+];
+
+fn aarch64_is_zero_source(operand: &str, zero: &BTreeSet<String>) -> bool {
+    matches!(operand, "xzr" | "wzr")
+        || operand.strip_prefix('#').is_some_and(is_zero_number)
+        || aarch64_key(operand).is_some_and(|key| zero.contains(&key))
+}
+
+/// The base register of a memory operand that the instruction also updates
+/// (`[x8, #16]!` or `[x8], #16`).
+fn aarch64_writeback_base(operands: &str) -> Option<String> {
+    let open = operands.find('[')?;
+    let close = operands.find(']')?;
+    let after = operands.get(close.saturating_add(1)..)?.trim_start();
+    if !(after.starts_with('!') || after.starts_with(',')) {
+        return None;
+    }
+    let inside = operands.get(open.saturating_add(1)..close)?;
+    aarch64_key(inside.split(',').next()?.trim())
+}
+
+fn aarch64_callee(insn: &Insn, symbols: &BTreeMap<String, String>) -> Option<String> {
+    if let Some(target) = &insn.target_symbol {
+        return Some(target.clone());
+    }
+    let mnemonic = base_mnemonic(&insn.mnemonic);
+    if matches!(mnemonic, "blr" | "br") {
+        return aarch64_key(insn.operands.trim()).and_then(|key| symbols.get(&key).cloned());
+    }
+    None
+}
+
+fn scan_aarch64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
+    let mut scan = WipeScan::default();
+    let mut zero: BTreeSet<String> = BTreeSet::new();
+    let mut symbols: BTreeMap<String, String> = BTreeMap::new();
+    for (idx, insn) in body.insns.iter().enumerate() {
+        if body.join_points.contains(&idx) {
+            zero.clear();
+            symbols.clear();
+        }
+        let mnemonic = base_mnemonic(&insn.mnemonic);
+        let ops = split_operands(&insn.operands);
+        let store = |what: &str| format!("{what} at {}: {}", insn.at, insn.text());
+
+        if AARCH64_STORES.contains(&mnemonic) && insn.operands.contains('[') {
+            let sources: Vec<&str> = ops
+                .iter()
+                .copied()
+                .take_while(|op| !op.starts_with('['))
+                .collect();
+            if !sources.is_empty()
+                && sources
+                    .iter()
+                    .all(|source| aarch64_is_zero_source(source, &zero))
+            {
+                scan.zero_stores.push(store("zeroing store"));
+            }
+            if let Some(base) = aarch64_writeback_base(&insn.operands) {
+                zero.remove(&base);
+                symbols.remove(&base);
+            }
+            continue;
+        }
+
+        // `dc zva` zeroes a whole block of memory.
+        if mnemonic == "dc" && ops.first().copied() == Some("zva") {
+            scan.zero_stores.push(store("zeroing store"));
+            continue;
+        }
+
+        if is_call(Arch::Aarch64, insn) || is_jump(Arch::Aarch64, insn) {
+            let leaves = is_call(Arch::Aarch64, insn) || insn.target_local.is_none();
+            if leaves && let Some(callee) = aarch64_callee(insn, &symbols) {
+                let fill_is_zero = zero.contains("g1");
+                record_call(format, rule, insn, &callee, fill_is_zero, &mut scan);
+            }
+            if is_call(Arch::Aarch64, insn) {
+                zero.clear();
+                symbols.clear();
+            }
+            continue;
+        }
+
+        if branch_kind(Arch::Aarch64, insn).is_some() || AARCH64_NON_WRITERS.contains(&mnemonic) {
+            continue;
+        }
+
+        let dst = ops.first().copied().and_then(aarch64_key);
+        // Instructions whose written registers are not simply the first
+        // operand: atomic swaps and loads, and anything whose first operand
+        // is not a plain register (a register list, a system operation).
+        let writes_elsewhere = dst.is_none()
+            || [
+                "swp", "cas", "ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin", "ldumax",
+                "ldumin",
+            ]
+            .iter()
+            .any(|prefix| mnemonic.starts_with(prefix));
+        if writes_elsewhere {
+            zero.clear();
+            symbols.clear();
+            continue;
+        }
+        let dst_op = ops.first().copied().unwrap_or("");
+        let is_lane_write = dst_op.contains('[');
+        let writes_zero = !is_lane_write
+            && match mnemonic {
+                "mov" | "movz" | "movi" | "dup" | "fmov" => ops
+                    .get(1)
+                    .is_some_and(|src| aarch64_is_zero_source(src, &zero)),
+                "eor" | "sub" => ops.len() == 3 && ops.get(1) == ops.get(2),
+                _ => false,
+            };
+        if let Some(dst) = dst {
+            symbols.remove(&dst);
+            if writes_zero {
+                zero.insert(dst.clone());
+            } else {
+                zero.remove(&dst);
+                if let Some(symbol) = &insn.slot_symbol {
+                    symbols.insert(dst, symbol.clone());
+                }
+            }
+        }
+        // Pair loads write their second register too.
+        if matches!(mnemonic, "ldp" | "ldnp" | "ldxp" | "ldaxp" | "ldpsw")
+            && let Some(second) = ops.get(1).copied().and_then(aarch64_key)
+        {
+            zero.remove(&second);
+            symbols.remove(&second);
+        }
+        if let Some(base) = aarch64_writeback_base(&insn.operands) {
+            zero.remove(&base);
+            symbols.remove(&base);
+        }
+    }
+    scan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BranchKind, branch_kind, check};
+    use crate::model::{Arch, Body, Format, Insn};
+    use crate::policy::{Policy, SymbolRule};
+
+    fn rule(body: &str) -> SymbolRule {
+        let text = format!("version = 1\n[[symbol]]\nname = 'f'\n{body}\n");
+        Policy::parse(text.as_bytes()).unwrap().symbols.remove(0)
+    }
+
+    fn insn(idx: usize, text: &str) -> Insn {
+        let (mnemonic, operands) = text.split_once('\t').unwrap_or((text, ""));
+        Insn {
+            at: format!("0x{:x}", idx * 4),
+            mnemonic: mnemonic.to_owned(),
+            operands: operands.to_owned(),
+            ..Insn::default()
+        }
+    }
+
+    fn body(lines: &[&str]) -> Body {
+        Body {
+            symbol: "f".into(),
+            place: "test".into(),
+            insns: lines.iter().enumerate().map(|(i, l)| insn(i, l)).collect(),
+            ..Body::default()
+        }
+    }
+
+    fn wipe_ops(
+        arch: Arch,
+        lines: &[&str],
+        extra: &str,
+        edit: impl FnOnce(&mut Body),
+    ) -> (usize, bool) {
+        let mut b = body(lines);
+        edit(&mut b);
+        let r = rule(&format!("require_wipe = true\n{extra}"));
+        let outcome = check(arch, Format::Elf, &b, &r, "f");
+        let counted = outcome.checks[0]
+            .observed
+            .iter()
+            .filter(|line| !line.starts_with("not counted"))
+            .count();
+        (counted, outcome.checks[0].passed)
+    }
+
+    #[test]
+    fn classifies_branches() {
+        let kind = |arch, text: &str| branch_kind(arch, &insn(0, text));
+        for text in [
+            "je\t0x10",
+            "jne\t.lbb0_1",
+            "jrcxz\t0x4",
+            "loop\t0x4",
+            "jae\t0x4",
+        ] {
+            assert_eq!(
+                kind(Arch::X86_64, text),
+                Some(BranchKind::Conditional),
+                "{text}"
+            );
+        }
+        for text in [
+            "jmpq\t*%rax",
+            "jmp\t*%rax",
+            "jmpq\t*.ljti0_0(,%rax,8)",
+            "jmpq\t*0x3bb4b(%rip)",
+        ] {
+            assert_eq!(
+                kind(Arch::X86_64, text),
+                Some(BranchKind::IndirectJump),
+                "{text}"
+            );
+        }
+        for text in ["callq\t*%rax", "call\t*(%rsi)", "callq\t*slot(%rip)"] {
+            assert_eq!(
+                kind(Arch::X86_64, text),
+                Some(BranchKind::IndirectCall),
+                "{text}"
+            );
+        }
+        // A verified GOT slot jump or call has `slot_symbol` populated.
+        for text in ["jmpq\t*memset@gotpcrel(%rip)", "callq\t*0x3bb4b(%rip)"] {
+            let mut got = insn(0, text);
+            got.slot_symbol = Some("memset".into());
+            assert_eq!(branch_kind(Arch::X86_64, &got), None, "{text}");
+        }
+        for text in ["jmp\t0x10", "cmovneq\t%rax, %rcx", "setne\t%al", "retq"] {
+            assert_eq!(kind(Arch::X86_64, text), None, "{text}");
+        }
+        for text in [
+            "b.ne\t0x10",
+            "cbz\tx1, 0x10",
+            "cbgt\tx1, x2, 0x10",
+            "tbnz\tw3, #0x0, 0x2c",
+            "bc.eq\t0x4",
+        ] {
+            assert_eq!(
+                kind(Arch::Aarch64, text),
+                Some(BranchKind::Conditional),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            kind(Arch::Aarch64, "br\tx16"),
+            Some(BranchKind::IndirectJump)
+        );
+        assert_eq!(
+            kind(Arch::Aarch64, "blr\tx8"),
+            Some(BranchKind::IndirectCall)
+        );
+        for text in [
+            "b\t0x10",
+            "bl\t0x10",
+            "ret",
+            "csel\tx0, x1, x2, ne",
+            "bic\tx0, x1, x2",
+        ] {
+            assert_eq!(kind(Arch::Aarch64, text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn wipe_rejects_fxrstor_and_aarch64_lane_only_writes() {
+        // fxrstor64 reloads all XMM state from memory, invalidating prior pxor.
+        let (ops, passed) = wipe_ops(
+            Arch::X86_64,
+            &[
+                "pxor\t%xmm0, %xmm0",
+                "fxrstor64\t(%rsi)",
+                "movups\t%xmm0, (%rdi)",
+                "retq",
+            ],
+            "min_wipe_ops = 1",
+            |_| {},
+        );
+        assert_eq!((ops, passed), (0, false));
+
+        // Writing only one lane (v0.d[0]) does not zero the whole q0 register.
+        let (ops, passed) = wipe_ops(
+            Arch::Aarch64,
+            &["mov\tv0.d[0], xzr", "str\tq0, [x0]", "ret"],
+            "min_wipe_ops = 1",
+            |_| {},
+        );
+        assert_eq!((ops, passed), (0, false));
+    }
+
+    #[test]
+    fn division_rule() {
+        let r = rule("forbid_division = true");
+        let clean = body(&[
+            "movq\t%rdi, %rax",
+            "mulq\t%rcx",
+            "divsd\t%xmm1, %xmm0",
+            "retq",
+        ]);
+        assert_eq!(
+            check(Arch::X86_64, Format::Elf, &clean, &r, "f").findings,
+            []
+        );
+        let leaky = body(&["xorl\t%edx, %edx", "divq\t%rsi", "idivl\t%ecx", "retq"]);
+        let outcome = check(Arch::X86_64, Format::Elf, &leaky, &r, "f");
+        assert_eq!(outcome.findings.len(), 2);
+        assert_eq!(outcome.findings[0].at, "0x4");
+        assert_eq!(outcome.findings[0].instruction, "divq %rsi");
+        assert!(!outcome.checks[0].passed);
+
+        let arm = body(&["udiv\tx8, x0, x1", "sdiv\tw8, w0, w1", "fdiv\td0, d0, d1"]);
+        assert_eq!(
+            check(Arch::Aarch64, Format::Elf, &arm, &r, "f")
+                .findings
+                .len(),
+            2
+        );
+
+        let mut call = body(&["callq\t0x1000", "callq\t__umodti3@plt"]);
+        call.insns[0].target_symbol = Some("__udivti3@plt".into());
+        assert_eq!(
+            check(Arch::X86_64, Format::Elf, &call, &r, "f")
+                .findings
+                .len(),
+            2
+        );
+        let mut mach = body(&["bl\t0x40"]);
+        mach.insns[0].target_symbol = Some("___udivti3".into());
+        assert_eq!(
+            check(Arch::Aarch64, Format::MachO, &mach, &r, "f")
+                .findings
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn listed_mnemonics_rule() {
+        let r = rule("forbid_mnemonics = ['divsd', 'stosq']");
+        let b = body(&[
+            "divsd\t%xmm1, %xmm0",
+            "rep stosq\t%rax, %es:(%rdi)",
+            "divss\t%xmm1, %xmm0",
+        ]);
+        assert_eq!(
+            check(Arch::X86_64, Format::Elf, &b, &r, "f").findings.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn branch_rule_and_loop_back_edges() {
+        let mut b = body(&[
+            "testb\t$0x1, %cl",
+            "je\t0x10",
+            "incq\t%rax",
+            "jne\t0x8",
+            "retq",
+        ]);
+        b.insns[1].target_local = Some(4);
+        b.insns[3].target_local = Some(2);
+        let strict = check(
+            Arch::X86_64,
+            Format::Elf,
+            &b,
+            &rule("no_branches = true"),
+            "f",
+        );
+        assert_eq!(strict.findings.len(), 2);
+        let loops = check(
+            Arch::X86_64,
+            Format::Elf,
+            &b,
+            &rule("no_branches = true\nallow_loop_back_edges = true"),
+            "f",
+        );
+        assert_eq!(loops.findings.len(), 1);
+        assert_eq!(loops.findings[0].at, "0x4");
+        assert_eq!(loops.checks[0].observed.len(), 1);
+        let repeat = body(&[
+            "repe cmpsb\t%es:(%rdi), (%rsi)",
+            "rep movsq\t(%rsi), %es:(%rdi)",
+        ]);
+        let out = check(
+            Arch::X86_64,
+            Format::Elf,
+            &repeat,
+            &rule("no_branches = true"),
+            "f",
+        );
+        assert_eq!(out.findings.len(), 1, "only the repeat that stops on data");
+        assert_eq!(out.findings[0].instruction, "repe cmpsb %es:(%rdi), (%rsi)");
+        let jump = body(&["jmpq\t*%rax"]);
+        let out = check(
+            Arch::X86_64,
+            Format::Elf,
+            &jump,
+            &rule("no_branches = true"),
+            "f",
+        );
+        assert_eq!(out.findings[0].detail, "indirect jump");
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one case per kind of store")]
+    fn x86_zeroing_stores() {
+        let none = |_: &mut Body| {};
+        // Immediate stores, as assembly and as a disassembler print them.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["movq\t$0, (%rdi)", "movb\t$0x0, 0x8(%rdi)"],
+                "",
+                none
+            )
+            .0,
+            2
+        );
+        // A zeroed general register, and a zeroed vector register.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &[
+                    "xorl\t%eax, %eax",
+                    "movq\t%rax, (%rdi)",
+                    "xorps\t%xmm0, %xmm0",
+                    "movups\t%xmm0, 0x10(%rdi)"
+                ],
+                "",
+                none
+            )
+            .0,
+            2
+        );
+        // A register that was overwritten no longer counts.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%eax, %eax", "addq\t%rsi, %rax", "movq\t%rax, (%rdi)"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        // A store of anything else never counts, and a load is not a store.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &[
+                    "movq\t%rsi, (%rdi)",
+                    "movq\t$0x1, (%rdi)",
+                    "movq\t(%rdi), %rax"
+                ],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        // The legacy encoding clears 128 bits only.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorps\t%xmm0, %xmm0", "vmovups\t%ymm0, (%rdi)"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["vxorps\t%xmm0, %xmm0, %xmm0", "vmovups\t%ymm0, (%rdi)"],
+                "",
+                none
+            )
+            .0,
+            1
+        );
+        // `rep stos` needs a zero accumulator.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%eax, %eax", "rep stosq\t%rax, %es:(%rdi)"],
+                "",
+                none
+            )
+            .0,
+            1
+        );
+        assert_eq!(
+            wipe_ops(Arch::X86_64, &["rep stosq\t%rax, %es:(%rdi)"], "", none).0,
+            0
+        );
+        // The stack probe is not a wipe.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["subq\t$4096, %rsp", "movq\t$0, (%rsp)"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        // After a call, or at a join point, nothing is known.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%eax, %eax", "callq\t0x40", "movq\t%rax, (%rdi)"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%eax, %eax", "movq\t%rax, (%rdi)"],
+                "",
+                |b| {
+                    b.join_points.insert(1);
+                }
+            )
+            .0,
+            0
+        );
+        assert_eq!(wipe_ops(Arch::X86_64, &["andq\t$0, (%rdi)"], "", none).0, 1);
+    }
+
+    #[test]
+    fn x86_register_tracking_is_conservative() {
+        let none = |_: &mut Body| {};
+        // Instructions that write a register they name last, or do not name.
+        for clobber in [
+            "popcntq\t%rsi, %rax",
+            "popq\t%rax",
+            "mulq\t%rcx",
+            "cpuid",
+            "xlatb",
+            "rdmsr",
+            "rdpmc",
+            "xchgq\t%rax, %rsi",
+            "movzbl\t(%rsi), %eax",
+            "leaq\t8(%rsi), %rax",
+        ] {
+            let lines = ["xorl\t%eax, %eax", clobber, "movq\t%rax, (%rdi)"];
+            assert_eq!(wipe_ops(Arch::X86_64, &lines, "", none).0, 0, "{clobber}");
+        }
+        let lines = ["xorl\t%ecx, %ecx", "loop\t0x0", "movq\t%rcx, (%rdi)"];
+        assert_eq!(wipe_ops(Arch::X86_64, &lines, "", none).0, 0);
+        // Instructions that leave the register alone.
+        for keeps in [
+            "cmpq\t%rsi, %rax",
+            "pushq\t%rax",
+            "addq\t%rax, %rsi",
+            "nopw\t(%rax)",
+        ] {
+            let lines = ["xorl\t%eax, %eax", keeps, "movq\t%rax, (%rdi)"];
+            assert_eq!(wipe_ops(Arch::X86_64, &lines, "", none).0, 1, "{keeps}");
+        }
+    }
+
+    #[test]
+    fn x86_wipe_calls() {
+        let memset =
+            |b: &mut Body| b.insns.last_mut().unwrap().target_symbol = Some("memset@plt".into());
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%esi, %esi", "movl\t$0x1000, %edx", "jmp\t0x4000"],
+                "",
+                memset
+            ),
+            (1, true)
+        );
+        // A fill value that is not shown to be zero is not counted.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["movl\t$0xff, %esi", "callq\t0x4000"],
+                "",
+                memset
+            ),
+            (0, false)
+        );
+        // Through a table slot, and through a register loaded from one.
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &["xorl\t%esi, %esi", "jmpq\t*0x3bb4b(%rip)"],
+                "",
+                |b| {
+                    b.insns[1].slot_symbol = Some("memset".into());
+                }
+            )
+            .0,
+            1
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::X86_64,
+                &[
+                    "movq\tmemset@gotpcrel(%rip), %r15",
+                    "xorl\t%esi, %esi",
+                    "callq\t*%r15"
+                ],
+                "",
+                |b| b.insns[0].slot_symbol = Some("memset".into())
+            )
+            .0,
+            1
+        );
+        // A listed helper, by its Rust path, under both mangling schemes.
+        for raw in [
+            "_ZN8ct_prims10wipe_limbs17h6299051ea4373fa5E",
+            "_RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs",
+        ] {
+            assert_eq!(
+                wipe_ops(
+                    Arch::X86_64,
+                    &["jmp\t0x13a10"],
+                    "wipe_calls = ['ct_prims::wipe_limbs']",
+                    |b| {
+                        b.insns[0].target_symbol = Some(raw.into());
+                    }
+                ),
+                (1, true)
+            );
+        }
+        // An unlisted helper is not a wipe; a jump inside the body is not a call.
+        assert_eq!(
+            wipe_ops(Arch::X86_64, &["jmp\t0x13a10"], "", |b| {
+                b.insns[0].target_symbol = Some("other".into());
+            })
+            .0,
+            0
+        );
+        assert_eq!(
+            wipe_ops(Arch::X86_64, &["callq\t0x40"], "", |b| {
+                b.insns[0].target_symbol = Some("explicit_bzero@plt".into());
+            })
+            .0,
+            1
+        );
+    }
+
+    #[test]
+    fn aarch64_zeroing_stores_and_calls() {
+        let none = |_: &mut Body| {};
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &[
+                    "str\txzr, [sp, #0x18]",
+                    "stp\txzr, xzr, [x0]",
+                    "strb\twzr, [x0, #0x1]",
+                    "str\txzr, [sp], #0x20"
+                ],
+                "",
+                none
+            )
+            .0,
+            4
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &[
+                    "movi\tv0.2d, #0000000000000000",
+                    "stp\tq0, q0, [x0]",
+                    "mov\tx8, #0x0",
+                    "str\tx8, [x0, #0x20]"
+                ],
+                "",
+                none
+            )
+            .0,
+            2
+        );
+        // A pair store counts only when both registers hold zero.
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["stp\txzr, x1, [x0]", "str\tx8, [x0]"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        // Overwritten, loaded over, or updated by write-back: no longer zero.
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["mov\tx8, xzr", "add\tx8, x8, x1", "str\tx8, [x0]"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["mov\tx9, xzr", "ldp\tx8, x9, [x1]", "str\tx9, [x0]"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["mov\tx8, xzr", "ldr\tx1, [x8], #0x8", "str\tx8, [x0]"],
+                "",
+                none
+            )
+            .0,
+            0
+        );
+        assert_eq!(wipe_ops(Arch::Aarch64, &["dc\tzva, x0"], "", none).0, 1);
+        let memset =
+            |b: &mut Body| b.insns.last_mut().unwrap().target_symbol = Some("memset".into());
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["mov\tw1, wzr", "mov\tw2, #0x1000", "b\t0x8"],
+                "",
+                memset
+            ),
+            (1, true)
+        );
+        assert_eq!(
+            wipe_ops(Arch::Aarch64, &["mov\tw1, #0x5", "bl\t0x8"], "", memset),
+            (0, false)
+        );
+        // Through a register loaded from a table slot.
+        assert_eq!(
+            wipe_ops(
+                Arch::Aarch64,
+                &["ldr\tx8, [x8, :got_lo12:memset]", "mov\tw1, wzr", "blr\tx8"],
+                "",
+                |b| {
+                    b.insns[0].slot_symbol = Some("memset".into());
+                }
+            )
+            .0,
+            1
+        );
+    }
+
+    #[test]
+    fn aarch64_register_tracking_is_conservative() {
+        let none = |_: &mut Body| {};
+        // A register list load, and atomic instructions that write their
+        // second operand, end what is known about every register.
+        for clobber in [
+            "ld1\t{ v0.16b }, [x1]",
+            "swp\tw9, w8, [x1]",
+            "ldadd\tw9, w8, [x1]",
+        ] {
+            let lines = [
+                "movi\tv0.2d, #0000000000000000",
+                "mov\tx8, xzr",
+                clobber,
+                "str\tq0, [x0]",
+                "str\tx8, [x0, #0x10]",
+            ];
+            assert_eq!(wipe_ops(Arch::Aarch64, &lines, "", none).0, 0, "{clobber}");
+        }
+    }
+
+    #[test]
+    fn mach_o_callee_names() {
+        let mut b = body(&["mov\tw1, #0x1000", "b\t0x108"]);
+        b.insns[1].target_symbol = Some("_bzero".into());
+        let out = check(
+            Arch::Aarch64,
+            Format::MachO,
+            &b,
+            &rule("require_wipe = true"),
+            "f",
+        );
+        assert!(out.checks[0].passed, "{:?}", out.checks[0]);
+        // On ELF the same raw name is some other function.
+        let out = check(
+            Arch::Aarch64,
+            Format::Elf,
+            &b,
+            &rule("require_wipe = true"),
+            "f",
+        );
+        assert!(!out.checks[0].passed);
+    }
+
+    #[test]
+    fn wipe_floors() {
+        let b = body(&["movq\t$0, (%rdi)", "movq\t$0, 8(%rdi)"]);
+        let low = check(
+            Arch::X86_64,
+            Format::Elf,
+            &b,
+            &rule("require_wipe = true\nmin_wipe_ops = 2"),
+            "f",
+        );
+        assert_eq!(low.findings, []);
+        let high = check(
+            Arch::X86_64,
+            Format::Elf,
+            &b,
+            &rule("require_wipe = true\nmin_wipe_ops = 3"),
+            "f",
+        );
+        assert_eq!(high.findings.len(), 1);
+        assert!(high.findings[0].detail.contains("below the floor of 3"));
+        assert_eq!(high.findings[0].at, "0x0");
+        let barrier = check(
+            Arch::X86_64,
+            Format::Elf,
+            &b,
+            &rule("require_wipe = true\nmode = 'asm'\nmin_barriers = 1"),
+            "f",
+        );
+        assert_eq!(barrier.findings.len(), 1);
+        assert!(barrier.findings[0].detail.contains("barriers"));
+    }
+}

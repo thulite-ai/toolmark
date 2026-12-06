@@ -1,0 +1,17 @@
+
+leaky-div.o:	file format mach-o arm64
+
+SYMBOL TABLE:
+0000000000000000 l     F __TEXT,__text ltmp0
+0000000000000108 l     F __TEXT,__text __RNvNtNtCsaHfKWZq67oM_4core9panicking11panic_const23panic_const_rem_by_zero
+0000000000000114 l     F __TEXT,__text __RNvCsbxPPl2oKwRZ_8ct_prims10wipe_limbs
+0000000000000104 l     F __TEXT,__text __RNvNtCsaHfKWZq67oM_4core9panicking9panic_fmt
+00000000000001f4 l     O __DWARF,__debug_aranges ltmp1
+0000000000000500 l     O __LD,__compact_unwind ltmp2
+0000000000000000 g     F __TEXT,__text _fixture_ct_eq
+0000000000000040 g     F __TEXT,__text _fixture_ct_select
+0000000000000060 g     F __TEXT,__text _fixture_mix_and_wipe
+00000000000000dc g     F __TEXT,__text _fixture_reduce
+00000000000000f8 g     F __TEXT,__text _fixture_wipe_page
+0000000000000100 g     F __TEXT,__text _fixture_wipe_via_helper
+0000000000000000         *UND* _bzero

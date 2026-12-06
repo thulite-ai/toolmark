@@ -1,0 +1,29 @@
+
+clean.o:	file format elf64-littleaarch64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 consumer_clean.16d571220411c48a-cgu.0
+0000000000000000 l    d  .text.fixture_ct_eq	0000000000000000 .text.fixture_ct_eq
+0000000000000000 l       .text.fixture_ct_eq	0000000000000000 $x
+0000000000000000 l    d  .text.fixture_ct_select	0000000000000000 .text.fixture_ct_select
+0000000000000000 l       .text.fixture_ct_select	0000000000000000 $x
+0000000000000000 l    d  .text.fixture_mix_and_wipe	0000000000000000 .text.fixture_mix_and_wipe
+0000000000000000 l       .text.fixture_mix_and_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.fixture_reduce	0000000000000000 .text.fixture_reduce
+0000000000000000 l       .text.fixture_reduce	0000000000000000 $x
+0000000000000000 l    d  .text.fixture_wipe_page	0000000000000000 .text.fixture_wipe_page
+0000000000000000 l       .text.fixture_wipe_page	0000000000000000 $x
+0000000000000000 l    d  .text.fixture_wipe_via_helper	0000000000000000 .text.fixture_wipe_via_helper
+0000000000000000 l       .text.fixture_wipe_via_helper	0000000000000000 $x
+0000000000000000 l     F .text._RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs	0000000000000014 _RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs
+0000000000000000 l    d  .text._RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs	0000000000000000 .text._RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs
+0000000000000000 l       .text._RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs	0000000000000000 $x
+0000000000000000 l       .comment	0000000000000000 $d
+0000000000000000 l       .eh_frame	0000000000000000 $d
+0000000000000000 g     F .text.fixture_ct_eq	0000000000000208 fixture_ct_eq
+0000000000000000 g     F .text.fixture_ct_select	0000000000000058 fixture_ct_select
+0000000000000000 g     F .text.fixture_mix_and_wipe	000000000000007c fixture_mix_and_wipe
+0000000000000000 g     F .text.fixture_reduce	0000000000000028 fixture_reduce
+0000000000000000 g     F .text.fixture_wipe_page	000000000000000c fixture_wipe_page
+0000000000000000         *UND*	0000000000000000 memset
+0000000000000000 g     F .text.fixture_wipe_via_helper	0000000000000004 fixture_wipe_via_helper

@@ -1,0 +1,4 @@
+Captured by scripts/regen-aarch64-captures.sh.
+target: aarch64-unknown-none-softfloat
+rustc 1.100.1 (20ddd0171 2026-11-25)
+  LLVM version 23.1.5-rust-1.100.1-stable

@@ -1,0 +1,27 @@
+# Consumer fixtures for crypto-ct-gate's linked-artifact tests.
+#
+# This is its own workspace on purpose: the root crate has no dependencies,
+# and nothing here is part of it. Every consumer links `ct-prims` across a
+# crate boundary under fat LTO, which is the case the linked mode exists for.
+[workspace]
+resolver = "3"
+members = [
+    "ct-prims",
+    "clean",
+    "leaky-div",
+    "secret-branch",
+    "elided-wipe",
+    "inlined",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

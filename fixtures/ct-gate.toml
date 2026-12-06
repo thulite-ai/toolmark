@@ -1,0 +1,45 @@
+# Policy for the consumer fixtures. Every consumer is checked against this
+# one file; the regressed ones must fail it.
+version = 1
+
+[[symbol]]
+name = "fixture_ct_select"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "fixture_ct_eq"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "fixture_reduce"
+forbid_division = true
+no_branches = true
+
+# Four limbs are wiped with four volatile stores.
+[[symbol]]
+name = "fixture_mix_and_wipe"
+forbid_division = true
+no_branches = true
+require_wipe = true
+min_wipe_ops = 4
+
+# The compiler turns this one into a call to memset with a zero fill
+# (bzero on Apple targets).
+[[symbol]]
+name = "fixture_wipe_page"
+require_wipe = true
+
+# This one reaches its wipe through a helper that keeps its own symbol.
+[[symbol]]
+name = "fixture_wipe_via_helper"
+require_wipe = true
+wipe_calls = ["ct_prims::wipe_limbs"]
+
+# The helper is a Rust function with a mangled name, checked in its own right.
+[[symbol]]
+name = "ct_prims::wipe_limbs"
+no_branches = true
+require_wipe = true
+min_wipe_ops = 4

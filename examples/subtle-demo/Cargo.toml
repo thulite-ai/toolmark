@@ -1,0 +1,21 @@
+# A small consumer of the `subtle` crate, checked by crypto-ct-gate in linked
+# mode. It is its own workspace so that crypto-ct-gate itself keeps no
+# dependencies; `subtle` is a dependency of this demo only.
+[workspace]
+
+[package]
+name = "subtle-demo"
+description = "Demo: check a fat-LTO consumer of the subtle crate with crypto-ct-gate."
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[dependencies]
+subtle = { version = "=2.6.1", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

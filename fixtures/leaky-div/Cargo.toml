@@ -1,0 +1,22 @@
+[package]
+name = "consumer-leaky-div"
+description = "Fixture consumer: fixture_reduce divides by a run-time value"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "consumer_leaky_div"
+
+[[bin]]
+name = "consumer-leaky-div"
+path = "src/main.rs"
+
+[features]
+# Adds a panic handler so the library alone builds as a freestanding
+# staticlib (see scripts/regen-aarch64-captures.sh).
+freestanding = []
+
+[dependencies]
+ct-prims = { path = "../ct-prims" }

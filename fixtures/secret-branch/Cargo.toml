@@ -1,0 +1,22 @@
+[package]
+name = "consumer-secret-branch"
+description = "Fixture consumer: fixture_ct_select branches on its secret bit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "consumer_secret_branch"
+
+[[bin]]
+name = "consumer-secret-branch"
+path = "src/main.rs"
+
+[features]
+# Adds a panic handler so the library alone builds as a freestanding
+# staticlib (see scripts/regen-aarch64-captures.sh).
+freestanding = []
+
+[dependencies]
+ct-prims = { path = "../ct-prims" }

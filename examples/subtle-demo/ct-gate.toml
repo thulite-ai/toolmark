@@ -1,0 +1,26 @@
+# Policy for the subtle demo: the three boundary functions of the consumer,
+# and the one function of `subtle` that keeps a symbol of its own after LTO.
+version = 1
+
+[[symbol]]
+name = "demo_tags_equal"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "demo_select"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "demo_conditional_swap"
+forbid_division = true
+no_branches = true
+
+# `subtle` routes every `Choice` through this never-inlined function so the
+# optimizer cannot see through it. Its name is mangled; the policy names it
+# by its Rust path.
+[[symbol]]
+name = "subtle::black_box"
+forbid_division = true
+no_branches = true

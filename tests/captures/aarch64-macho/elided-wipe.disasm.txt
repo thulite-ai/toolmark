@@ -1,0 +1,88 @@
+
+elided-wipe.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: ad400400     	ldp	q0, q1, [x0]
+       4: ad400c22     	ldp	q2, q3, [x1]
+       8: 6e211c61     	eor.16b	v1, v3, v1
+       c: 6e201c40     	eor.16b	v0, v2, v0
+      10: 4ea11c00     	orr.16b	v0, v0, v1
+      14: 5e180401     	mov	d1, v0[1]
+      18: 0ea11c00     	orr.8b	v0, v0, v1
+      1c: 9e660008     	fmov	x8, d0
+      20: aa488108     	orr	x8, x8, x8, lsr #32
+      24: d350fd09     	lsr	x9, x8, #16
+      28: 2a090108     	orr	w8, w8, w9
+      2c: 2a482108     	orr	w8, w8, w8, lsr #8
+      30: 12001d08     	and	w8, w8, #0xff
+      34: 51000508     	sub	w8, w8, #0x1
+      38: 531f7d00     	lsr	w0, w8, #31
+      3c: d65f03c0     	ret
+
+0000000000000040 <_fixture_ct_select>:
+      40: 93400068     	sbfx	x8, x3, #0, #1
+      44: 4e080d00     	dup.2d	v0, x8
+      48: ad400841     	ldp	q1, q2, [x2]
+      4c: ad401023     	ldp	q3, q4, [x1]
+      50: 6ea01c61     	bit.16b	v1, v3, v0
+      54: 6e621c80     	bsl.16b	v0, v4, v2
+      58: ad000001     	stp	q1, q0, [x0]
+      5c: d65f03c0     	ret
+
+0000000000000060 <_fixture_mix_and_wipe>:
+      60: a9402408     	ldp	x8, x9, [x0]
+      64: a9412c0a     	ldp	x10, x11, [x0, #0x10]
+      68: d28f82ac     	mov	x12, #0x7c15            ; =31765
+      6c: f2afe94c     	movk	x12, #0x7f4a, lsl #16
+      70: f2cf372c     	movk	x12, #0x79b9, lsl #32
+      74: f2f3c6ec     	movk	x12, #0x9e37, lsl #48
+      78: cac8cd88     	eor	x8, x12, x8, ror #51
+      7c: d287c14c     	mov	x12, #0x3e0a            ; =15882
+      80: f2b7f4ac     	movk	x12, #0xbfa5, lsl #16
+      84: f2d79b8c     	movk	x12, #0xbcdc, lsl #32
+      88: f2e9e36c     	movk	x12, #0x4f1b, lsl #48
+      8c: cac9cd89     	eor	x9, x12, x9, ror #51
+      90: 8b080128     	add	x8, x9, x8
+      94: d293e0a9     	mov	x9, #0x9f05             ; =40709
+      98: f2abfa49     	movk	x9, #0x5fd2, lsl #16
+      9c: f2dbcdc9     	movk	x9, #0xde6e, lsl #32
+      a0: f2e4f1a9     	movk	x9, #0x278d, lsl #48
+      a4: cacacd29     	eor	x9, x9, x10, ror #51
+      a8: d289f04a     	mov	x10, #0x4f82            ; =20354
+      ac: f2a5fd2a     	movk	x10, #0x2fe9, lsl #16
+      b0: f2dde6ea     	movk	x10, #0xef37, lsl #32
+      b4: f2e278ca     	movk	x10, #0x13c6, lsl #48
+      b8: cacbcd4a     	eor	x10, x10, x11, ror #51
+      bc: 8b0a0129     	add	x9, x9, x10
+      c0: 8b090100     	add	x0, x8, x9
+      c4: d65f03c0     	ret
+
+00000000000000c8 <_fixture_reduce>:
+      c8: d2908c28     	mov	x8, #0x8461             ; =33889
+      cc: f2ac0288     	movk	x8, #0x6014, lsl #16
+      d0: f2c03808     	movk	x8, #0x1c0, lsl #32
+      d4: f2e40108     	movk	x8, #0x2008, lsl #48
+      d8: 9bc87c08     	umulh	x8, x0, x8
+      dc: d354fd08     	lsr	x8, x8, #20
+      e0: 529c0029     	mov	w9, #0xe001             ; =57345
+      e4: 72a00fe9     	movk	w9, #0x7f, lsl #16
+      e8: 9b098100     	msub	x0, x8, x9, x0
+      ec: d65f03c0     	ret
+
+00000000000000f0 <_fixture_wipe_page>:
+      f0: 52820001     	mov	w1, #0x1000             ; =4096
+      f4: 14000000     	b	0xf4 <_fixture_wipe_page+0x4>
+		00000000000000f4:  ARM64_RELOC_BRANCH26	_bzero
+
+00000000000000f8 <_fixture_wipe_via_helper>:
+      f8: 14000000     	b	0xf8 <_fixture_wipe_via_helper>
+		00000000000000f8:  ARM64_RELOC_BRANCH26	__RNvCsbxPPl2oKwRZ_8ct_prims10wipe_limbs
+
+00000000000000fc <__RNvCsbxPPl2oKwRZ_8ct_prims10wipe_limbs>:
+      fc: f900001f     	str	xzr, [x0]
+     100: f900041f     	str	xzr, [x0, #0x8]
+     104: f900081f     	str	xzr, [x0, #0x10]
+     108: f9000c1f     	str	xzr, [x0, #0x18]
+     10c: d65f03c0     	ret

@@ -1,0 +1,404 @@
+# crypto-ct-gate
+
+Checks named functions for division instructions, conditional branches and
+missing wipes, in the assembly a compiler emits **and** in the final linked
+binary, from one policy file. A run ends in one of three ways: pass, rule
+failure, or inspection error.
+
+Constant-time code is written in a high-level language and shipped as machine
+code, and the compiler and the linker are free to change it in between. A
+selection written with masks can come out as a branch. A division by a
+constant can become a division by a register after a refactor. A buffer wipe
+can be deleted as a dead store. `crypto-ct-gate` reads the instructions that
+were actually produced and fails the build when a named function breaks a
+rule.
+
+It has no dependencies. SHA-256, the policy reader and Rust symbol demangling
+are part of the crate. The one external tool it runs is `llvm-objdump`, and
+only in linked mode.
+
+## Two modes, two different claims
+
+| | `asm` | `linked` |
+| --- | --- | --- |
+| Reads | `.s` files the compiler wrote for single crates | the final executable, shared library, static library or object file |
+| When | before link-time optimization | after linking and link-time optimization |
+| Sees | every function of the crate, under its own name | only the symbols that still exist in the artifact |
+| A pass means | the rules held in each crate's own code | the rules held in the code that ships, for the symbols found there |
+| Does not show | what LTO and inlining into callers do later | functions that were inlined away (they are reported as not checked) |
+
+The two are not interchangeable and the report never merges them. Every
+report starts with a `claim:` line that says which one it is, and a pass ends
+with "This is a pre-LTO claim only." or "This is a linked-artifact claim
+only."
+
+Use `asm` as the per-symbol authority for a library: every function is
+present, so nothing can hide by being inlined. Use `linked` on the thing you
+ship, because fat LTO re-optimizes the whole program and a per-crate check
+cannot see the result.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | **PASS.** Every rule held on every symbol that was checked, and nothing kept the gate from checking what the policy asks for. |
+| `1` | **RULE FAILURE.** At least one instruction breaks a rule. The report names the symbol, the rule, the instruction and its address (or file and line). |
+| `2` | **INSPECTION ERROR.** No rule was seen broken, but the inspection is incomplete, so no pass is claimed. |
+
+Exit 2 covers everything that would otherwise be a silent gap:
+
+- a policy symbol is not in the input and is not marked `allow_inlined`;
+- a name matches more than one function;
+- the disassembly of a symbol has a gap, stops short of the symbol's size,
+  or holds bytes that did not decode as instructions;
+- the symbol table names no function (a stripped binary);
+- `llvm-objdump` is missing, fails, or prints a warning;
+- the policy is malformed, or no entry in it applies to the run;
+- the artifact does not match the target, or is in a format the gate does not
+  read;
+- nothing was checked at all;
+- the command line cannot be acted on.
+
+When a run has both a broken rule and an inspection error, it exits 1 and
+lists both.
+
+## Quick start
+
+```sh
+cargo install --path .            # installs crypto-ct-gate and cargo-ct-gate
+rustup component add llvm-tools   # llvm-objdump, for linked mode
+```
+
+Write a `ct-gate.toml` next to your `Cargo.toml`:
+
+```toml
+version = 1
+
+[[symbol]]
+name = "mycrate::field::select"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "<mycrate::Key as core::ops::drop::Drop>::drop"
+require_wipe = true
+min_wipe_ops = 4
+```
+
+Before LTO, on the crate's own assembly:
+
+```sh
+cargo rustc --release --lib -- -C codegen-units=1 --emit=asm=target/mycrate.s
+crypto-ct-gate asm --target x86_64-unknown-linux-gnu target/mycrate.s
+```
+
+After linking, on the artifact you ship (build it with your own release
+profile; keep its symbol table):
+
+```sh
+cargo build --release
+crypto-ct-gate linked target/release/myapp
+```
+
+`cargo ct-gate asm ...` and `cargo ct-gate linked ...` are the same program.
+It builds with Rust 1.96 or later.
+`--policy FILE` names a policy other than `./ct-gate.toml`, and
+`--report FILE` also writes the report to a file.
+
+In linked mode a function has to keep a symbol of its own to be checked. The
+usual way is a small harness (or your real binary) whose boundary functions
+are `#[inline(never)]`; the fixtures in `fixtures/` are written that way.
+
+## What a report holds
+
+This is the regressed `leaky-div` fixture (paths shortened, symbols that
+pass left out):
+
+```text
+crypto-ct-gate 0.1.0
+mode: linked
+claim: linked: this run read the disassembly of the final linked artifact, after link-time optimization. It covers only the symbols that still exist there.
+target: x86_64-unknown-linux-gnu (x86_64)
+input: target/release/consumer-leaky-div
+input sha256: b8ba98de96041686ee10d2dd6530efc58b951f224b93903d02c57b8bcf79881d
+file format: elf64-x86-64 (1 file or archive member(s))
+target source: the host of rustc; pass --target to state it
+disassembler: .../bin/llvm-objdump (LLVM version 22.1.2-rust-1.96.0-stable)
+disassembler runs: --syms, --dynamic-reloc (read), -d -r -z
+policy: fixtures/ct-gate.toml
+policy sha256: 63472937075e9d48a26c6d9b6cdbe4cf161b238c2df63e56c6c51890c56b8104
+
+checked (linked claims, 7 symbols):
+  symbol fixture_reduce
+    policy: `fixture_reduce` (policy line 15)
+    resolved: 0x100d0..0x10103 (51 bytes, 19 instructions, size from the symbol table) in .text
+    forbid_division: FAILED: 2 division instructions or division-routine calls in 19 instructions
+    no_branches: FAILED: 2 conditional branches or indirect jumps in 19 instructions
+  symbol fixture_mix_and_wipe
+    policy: `fixture_mix_and_wipe` (policy line 21)
+    resolved: 0x10040..0x100c1 (129 bytes, 24 instructions, size from the symbol table) in .text
+    forbid_division: ok: 0 division instructions or division-routine calls in 24 instructions
+    no_branches: ok: 0 conditional branches or indirect jumps in 24 instructions
+    require_wipe: ok: 4 zeroing stores and 0 wipe calls observed; the floor is 4
+      zeroing store at 0x1009c: movq $0x0, -0x8(%rsp)
+      zeroing store at 0x100a5: movq $0x0, -0x10(%rsp)
+      zeroing store at 0x100ae: movq $0x0, -0x18(%rsp)
+      zeroing store at 0x100b7: movq $0x0, -0x20(%rsp)
+  ...
+
+rule failures (4):
+  RULE FAILURE: fixture_reduce: forbid_division: `divq %rsi` at 0x100e6: integer division instruction
+  RULE FAILURE: fixture_reduce: forbid_division: `divl %esi` at 0x100f1: integer division instruction
+  RULE FAILURE: fixture_reduce: no_branches: `je 0x100f6` at 0x100d3: conditional branch
+  RULE FAILURE: fixture_reduce: no_branches: `je 0x100ed` at 0x100df: conditional branch
+
+result: RULE FAILURE: 4 instruction(s) break a rule. (exit 1)
+```
+
+The report binds its result to the SHA-256 of every inspected file and of the
+policy, the target triple, the file format, the disassembler's version, the
+range each symbol resolved to, and the instructions each wipe result rests
+on. A symbol that was absent and allowed to be is listed under
+`not checked`; policy entries that belong to the other mode or another
+architecture are listed under `policy entries outside this run`.
+
+## The `ct-gate.toml` policy
+
+The file starts with `version = 1` and holds one `[[symbol]]` entry per
+function (or group of functions).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | One function. Exactly one of `name` and `prefix` is required. |
+| `prefix` | string | Every function whose name starts with this text. `""` selects every function in the input. |
+| `forbid_division` | bool | Fail on an integer division instruction (`div`, `idiv` on x86-64; `udiv`, `sdiv` on AArch64) and on a call to a division routine of the compiler's support library (`__udivti3`, `__umodti3`, `__aeabi_uidiv` and the like). |
+| `forbid_mnemonics` | array of strings | Fail on any of these mnemonics, for example `["divsd", "fdiv"]`. |
+| `no_branches` | bool | Fail on a conditional branch (`jcc`, `loop`; `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), an indirect jump (`jmp *%reg`, a jump table, mutable `jmp *slot(%rip)`, `br`), and an indirect call (`call *%reg`, mutable `call *slot(%rip)`, `blr`). Verified linker GOT slots (`*sym@GOTPCREL(%rip)` or resolved dynamic-relocation slots) are fixed targets and are not flagged. |
+| `allow_loop_back_edges` | bool | With `no_branches`: accept a conditional branch back to an earlier instruction of the same symbol, and list it. |
+| `require_wipe` | bool | Require zeroing stores or wipe calls in the body. |
+| `min_wipe_ops` | integer ≥ 1 | With `require_wipe`: the least number of zeroing stores and wipe calls together. Default 1. |
+| `wipe_calls` | array of strings | With `require_wipe`: functions a call to which counts as a wipe. |
+| `min_barriers` | integer | With `require_wipe`, `asm` mode only: the least number of matched inline-assembly marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, or `InlineAsm Start`/`InlineAsm End`) in the body. |
+| `allow_inlined` | bool | The symbol may be absent. It is then reported as "not present in linked artifact, not checked" and the run can still pass. Default `false`: absence is an inspection error. |
+| `all_matches` | bool | With `name`: check every function the name matches. Default `false`: more than one match is an inspection error. |
+| `mode` | `"asm"` or `"linked"` | Apply the entry in this mode only. |
+| `arch` | `"x86_64"` or `"aarch64"` | Apply the entry to this architecture only. |
+
+An entry must turn at least one rule on. Unknown keys, wrong value types, two
+entries that would both apply to the same name, and a policy with no entries
+are errors (exit 2).
+
+`mode` and `arch` exist because a floor is a fact about one build. The same
+function may wipe with eleven stores before LTO on x86-64 and with two on
+AArch64, so give each its own entry:
+
+```toml
+[[symbol]]
+name = "mycrate::Scratch::clear"
+mode = "linked"
+arch = "x86_64"
+require_wipe = true
+min_wipe_ops = 11
+
+[[symbol]]
+name = "mycrate::Scratch::clear"
+mode = "linked"
+arch = "aarch64"
+require_wipe = true
+min_wipe_ops = 2
+```
+
+The policy reader takes a strict subset of TOML: comments, bare keys,
+`[[symbol]]` headers, strings (`"..."` with `\"`, `\\`, `\n`, `\t`, `\r`, or
+`'...'`), integers, booleans and arrays of strings. Anything else (dotted
+keys, inline tables, multi-line strings, floats, dates) is refused with a
+line number.
+
+### How names match
+
+A `name` matches a symbol by any of these spellings:
+
+- the raw symbol name (`fixture_ct_select`, `_ZN8ct_prims10wipe_limbs17h...E`);
+- the demangled Rust path, without the hash (`ct_prims::wipe_limbs`,
+  `<mycrate::Key as core::ops::drop::Drop>::drop`);
+- for an inherent method, both `mycrate::Fe::mul` and `<mycrate::Fe>::mul`,
+  so the same line works under the legacy and the v0 mangling scheme;
+- the path without generic arguments (`mycrate::reduce` for
+  `mycrate::reduce::<u64>`); if that matches several instantiations, name one
+  in full or set `all_matches = true`;
+- on Mach-O, the name without the extra leading underscore.
+
+The gate demangles names itself and reads raw names from the disassembler,
+so a name means the same in both modes. Both Rust schemes are covered: legacy
+in full, v0 for paths, impls, generic arguments, common types and integer,
+`bool` and `char` constants. A v0 name that uses a function-pointer or `dyn`
+type, a bound lifetime or a non-ASCII identifier is not demangled and can be
+named by its raw name only. Names from other languages are matched raw.
+
+## What the rules do and do not show
+
+Every rule reads instructions inside the named body and nothing else.
+
+- **`forbid_division`** looks for integer division. It does not look for
+  floating-point division (add those mnemonics with `forbid_mnemonics`) or
+  for other instructions whose timing can depend on data on some processors.
+- **`no_branches`** flags every conditional branch, whether or not it depends
+  on a secret. The gate does no data-flow analysis; a branch on a public
+  length fails too, unless it is a loop back-edge you allowed. Indirect
+  jumps and indirect calls (including non-GOT `*(%rip)` slots and AArch64
+  `br`/`blr`) are flagged, and so are x86-64 string instructions that stop
+  early on the data they read (`repe`, `repne`). Conditional moves, selects,
+  direct calls, and verified linker GOT calls/tail-jumps are not branches.
+- **`require_wipe`** counts stores of zero to memory (an immediate zero, a
+  register the body just zeroed, the AArch64 zero register, `rep stos` with a
+  zero accumulator, `dc zva`) and wipe calls (`memset` with a zero fill value,
+  `bzero`, `explicit_bzero`, and whatever you list in `wipe_calls`), and
+  lists each one. It reads the body once from top to bottom, forgets what it
+  knows about registers wherever control can join from elsewhere, and does
+  not follow calls. It can tell that a store writes zero. **It cannot tell
+  what the store overwrites.** A green wipe result means "these stores and
+  calls are present", and the floor is how you pin the number you expect.
+- A call is counted only when its target is named in the input. In a linked
+  x86-64 ELF file, a call through a global offset table slot is named from
+  the dynamic relocations. In a linked AArch64 file such a call (an `adrp`,
+  `ldr`, `blr` sequence) is not resolved and not counted, which can make a
+  floor fail but cannot make it pass.
+
+The gate does not look at memory access patterns (a table lookup indexed by a
+secret passes), does not model caches or speculation, and does not check the
+functions a body calls. Code the compiler split out of a function into a
+symbol of its own (a `.cold` part, an outlined function) is checked only if
+the policy names that symbol too. x86-64 assembly is read in AT&T syntax,
+which is what `rustc` emits by default; a file that switches to Intel syntax
+is an inspection error. It is a regression gate for properties you already
+established some other way. It is not a proof of constant-time behaviour.
+
+## How linked mode resolves a symbol
+
+1. `llvm-objdump --syms` gives each function its section, address and, on
+   ELF, its size. A Mach-O symbol runs to the next symbol in its section.
+   Symbols that share an address are one body with several names.
+2. Each policy entry selects functions by name. None found is "not present
+   in linked artifact, not checked". Several found is "ambiguous".
+3. `llvm-objdump -d -r -z` is read as a stream and only the instructions in
+   the selected ranges are kept, so a large binary does not need a large
+   amount of memory.
+4. Each range must be covered exactly: first instruction at the symbol's
+   address, no gaps, last instruction ending at the symbol's end, every byte
+   decoded. Otherwise the symbol is an inspection error and its rules are not
+   reported as passing.
+
+The disassembler is found in this order: `--objdump PATH`, the
+`CT_GATE_OBJDUMP` environment variable, the active Rust toolchain
+(`rustup component add llvm-tools`), then `llvm-objdump` on `PATH`. Its
+version goes into the report. Any warning it prints is an inspection error.
+
+Static libraries are read member by member. The same symbol defined in two
+members is ambiguous.
+
+## The fixtures
+
+`fixtures/` is a separate workspace built with `lto = "fat"`,
+`opt-level = 3`, `codegen-units = 1`. A library crate, `ct-prims`, holds
+small constant-time functions and a deliberately regressed twin of each. Five
+consumer crates call it across the crate boundary from `#[inline(never)]`,
+unmangled boundary functions, and are all checked against the one policy in
+`fixtures/ct-gate.toml`:
+
+| Consumer | What it does | Linked result |
+| --- | --- | --- |
+| `clean` | masked select, compare without early exit, modulus by a constant, volatile wipe | exit 0 |
+| `leaky-div` | the modulus arrives at run time, so `fixture_reduce` divides | exit 1, names `fixture_reduce` and the `div` instructions |
+| `secret-branch` | `fixture_ct_select` branches on its secret bit | exit 1, names `fixture_ct_select` and the branch |
+| `elided-wipe` | the wipe is an ordinary assignment, which the optimizer deletes | exit 1, `fixture_mix_and_wipe` is below its floor of 4 |
+| `inlined` | `fixture_ct_select` is `#[inline(always)]` and leaves no symbol | exit 2; exit 0 with `allow_inlined = true`, listed as not checked |
+
+`tests/live_linked.rs` builds these and runs the gate on the linked
+executables with the toolchain's `llvm-objdump`. It also emits each crate's
+assembly and runs `asm` mode on it.
+
+## The `subtle` demo
+
+`examples/subtle-demo/` is a small program that uses
+[`subtle`](https://crates.io/crates/subtle) 2.6.1 (`ConstantTimeEq`,
+`ConditionallySelectable`) and is built with fat LTO. Its policy checks the
+three boundary functions of the program and `subtle::black_box`, the one
+function of `subtle` that keeps a symbol of its own after LTO:
+
+```sh
+cargo build --release --manifest-path examples/subtle-demo/Cargo.toml
+crypto-ct-gate linked --policy examples/subtle-demo/ct-gate.toml \
+    examples/subtle-demo/target/release/subtle-demo
+```
+
+```text
+checked (linked claims, 4 symbols):
+  symbol demo_tags_equal
+    policy: `demo_tags_equal` (policy line 5)
+    resolved: 0xf140..0xf478 (824 bytes, 241 instructions, size from the symbol table) in .text
+    forbid_division: ok: 0 division instructions or division-routine calls in 241 instructions
+    no_branches: ok: 0 conditional branches or indirect jumps in 241 instructions
+  ...
+  symbol subtle::black_box
+    raw: _ZN6subtle9black_box17hea0a30ef842124b8E
+    policy: `subtle::black_box` (policy line 23)
+    resolved: 0xf060..0xf06b (11 bytes, 3 instructions, size from the symbol table) in .text
+    forbid_division: ok: 0 division instructions or division-routine calls in 3 instructions
+    no_branches: ok: 0 conditional branches or indirect jumps in 3 instructions
+
+result: PASS: every rule held on 4 symbol(s) of the linked input. This is a linked-artifact claim only. (exit 0)
+```
+
+`subtle` is a dependency of the demo only, pinned by the demo's own lock
+file. `tests/subtle_demo.rs` builds it offline; if the crate was never
+downloaded on your machine, run
+`cargo fetch --manifest-path examples/subtle-demo/Cargo.toml` once.
+
+This shows that these four bodies, in this build, hold no division and no
+conditional branch. It is not a statement about `subtle` in general.
+
+## What was verified, and where
+
+- **x86-64 Linux, live.** The fixture and demo tests build with fat LTO and
+  disassemble the linked ELF executables. Run on Rust 1.96.0 (LLVM 22, legacy
+  mangling by default) and Rust 1.100.1 (LLVM 23, v0 mangling by default).
+  The clean fixture was also checked by hand when linked with mold, lld and
+  GNU ld, which lay out the global offset table differently.
+- **AArch64, ELF and Mach-O, from captures.** `tests/captures/` holds what
+  `llvm-objdump` and `rustc --emit=asm` printed for fat-LTO builds of the same
+  fixtures for `aarch64-unknown-none-softfloat` and `aarch64-apple-darwin`.
+  `tests/aarch64_captures.rs` runs the real command line on them: clean,
+  `udiv`, branch, missing wipe, inlined symbol, a symbol defined twice, and
+  listings with a gap, a short end, undecoded bytes or no symbols.
+  `scripts/regen-aarch64-captures.sh` makes the captures again. The captured
+  objects are the single object fat LTO produces for each consumer's static
+  library. They are relocatable files, not executables.
+- **Not verified:** a live run on an AArch64 or macOS host, linked AArch64
+  executables, x86-64 Mach-O, and any compiler other than rustc. Windows
+  (PE/COFF) is not supported. The live tests are compiled only on x86-64
+  Linux.
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --workspace --offline
+sh scripts/check-zero-deps.sh
+sh scripts/leak-scan.sh
+```
+
+`check-zero-deps.sh` fails if the crate gains a dependency of any kind.
+`leak-scan.sh` scans the tracked files and the author, committer and message
+of every commit on every branch and tag for home directory paths, keys,
+tokens and stray email addresses; point
+`CT_GATE_LEAK_EXTRA` at a pattern file kept outside the repository to scan
+for names of your own.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT licence](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution you intentionally submit for inclusion in this
+work shall be dual licensed as above, without any additional terms or
+conditions.

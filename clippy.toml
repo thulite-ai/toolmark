@@ -1,0 +1,5 @@
+doc-valid-idents = ["..", "AArch64", "Mach-O", "LTO", "ThinLTO", "SHA-256", "TOML", "GitHub"]
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
