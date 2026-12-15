@@ -37,6 +37,25 @@ present, so nothing can hide by being inlined. Use `linked` on the thing you
 ship, because fat LTO re-optimizes the whole program and a per-crate check
 cannot see the result.
 
+## Relation to cargo-checkct
+
+[`cargo-checkct`](https://github.com/Ledger-Donjon/cargo-checkct) (Ledger Donjon)
+drives Binsec on release binaries of `#![no_std]` drivers. Each `#[checkct]`
+entry point is checked, by symbolic execution, for secret-dependent control
+flow and memory access, and optionally for multiplication and division. The
+targets Binsec covers today are bare-metal thumb, riscv32, and
+`x86_64-unknown-linux-gnu` with a baseline `cpuid` model. The tool needs
+Binsec, an OCaml toolchain and a pinned nightly Rust. When Binsec cannot
+decide a path, `--skip-unknown` controls whether that path fails the run.
+
+`crypto-ct-gate` is a zero-dependency regression gate with two separate claims:
+`asm` on the compiler's pre-LTO assembly, and `linked` on `llvm-objdump` of the
+final artifact. A gap in either inspection is exit 2, so a missing symbol, a
+decode hole or a missing disassembler is never a pass. Wipe rules include a
+byte-counted floor (`min_wipe_bytes`) of one object on every path that returns.
+The gate checks the instructions of the symbols the policy names; it does not
+carry out Binsec's symbolic proof.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -104,7 +123,15 @@ crypto-ct-gate linked target/release/myapp
 `cargo ct-gate asm ...` and `cargo ct-gate linked ...` are the same program.
 It builds with Rust 1.96 or later.
 `--policy FILE` names a policy other than `./ct-gate.toml`, and
-`--report FILE` also writes the report to a file.
+`--report FILE` also writes the report to a file. `--format json` and `--json`
+write that same report as JSON with `"schema_version": 1`: the mode, the exact
+`claim` string, each input SHA-256, the policy SHA-256, the target triple, and
+in linked mode the disassembler's path, version and invocations. `coverage`
+lists `checked`, `allowed_inlined_omitted`, `out_of_scope` and `incomplete`.
+Findings and inspection errors are arrays. `--compiler-provenance <TEXT>` stores
+that text in `caller_supplied_provenance`. Observed digests, facts and
+disassembler output stay under `observed`. The field holds the flag's text; the
+tool does not read compiler flags out of the binary or the assembly.
 
 In linked mode a function has to keep a symbol of its own to be checked. The
 usual way is a small harness (or your real binary) whose boundary functions

@@ -217,6 +217,8 @@ fn new_report(mode: Mode, target: &str, arch: Arch, policy: &Policy, policy_path
         arch,
         inputs: Vec::new(),
         facts: Vec::new(),
+        disassembler: None,
+        caller_supplied_provenance: None,
         policy_path: policy_path.to_owned(),
         policy_sha256: policy.sha256.clone(),
         symbols: Vec::new(),
@@ -378,7 +380,7 @@ pub fn inspect_linked(
             objdump::DISASSEMBLE_ARGS.join(" ")
         ),
     ];
-    inspect_linked_text(
+    let mut report = inspect_linked_text(
         policy,
         policy_path,
         &target,
@@ -387,7 +389,18 @@ pub fn inspect_linked(
         &symbols,
         &dynamic,
         |ranges| objdump::disassemble(&objdump, artifact, ranges),
-    )
+    )?;
+    report.disassembler = Some(crate::report::Disassembler {
+        tool: objdump.display().to_string(),
+        version,
+        invocations: vec![
+            "--version".to_owned(),
+            "--syms".to_owned(),
+            "--dynamic-reloc".to_owned(),
+            objdump::DISASSEMBLE_ARGS.join(" "),
+        ],
+    });
+    Ok(report)
 }
 
 /// The linked inspection on text `llvm-objdump` already printed: `symbols`

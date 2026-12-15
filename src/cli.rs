@@ -8,6 +8,15 @@ use crate::model::Mode;
 use crate::policy::Policy;
 use crate::report::Report;
 
+/// How the report is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputFormat {
+    /// The line-oriented report.
+    Text,
+    /// Schema 1 JSON.
+    Json,
+}
+
 /// Exit code of an inspection error, which is also what a command line the
 /// program cannot act on gets: a run that inspected nothing is not a pass.
 pub const EXIT_INSPECTION_ERROR: u8 = 2;
@@ -39,6 +48,13 @@ OPTIONS:
                         $CT_GATE_OBJDUMP, then the active Rust toolchain's
                         llvm-tools, then PATH)
     --report <file>     Also write the report to this file
+    --format <text|json>
+                        Report format (default: text). json is schema 1.
+    --json              Same as --format json
+    --compiler-provenance <text>
+                        Record this text in caller_supplied_provenance.
+                        The tool stores the flag's text. Observed digests,
+                        facts and disassembler output stay separate.
     -h, --help          Print this help
     -V, --version       Print the version
 
@@ -60,6 +76,8 @@ struct Options {
     target: Option<String>,
     objdump: Option<PathBuf>,
     report: Option<PathBuf>,
+    format: OutputFormat,
+    compiler_provenance: Option<String>,
     inputs: Vec<String>,
 }
 
@@ -68,12 +86,19 @@ enum Parsed {
     Print(String),
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the flag table is one match, in the order a reader looks flags up"
+)]
 fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     let mut mode = None;
     let mut policy = None;
     let mut target = None;
     let mut objdump = None;
     let mut report = None;
+    let mut format = None;
+    let mut json = false;
+    let mut compiler_provenance = None;
     let mut inputs = Vec::new();
     let mut rest = args.iter();
     let mut only_inputs = false;
@@ -113,6 +138,27 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             "--target" => target = Some(value("--target")?),
             "--objdump" => objdump = Some(PathBuf::from(value("--objdump")?)),
             "--report" => report = Some(PathBuf::from(value("--report")?)),
+            "--json" => json = true,
+            "--format" => {
+                let name = value("--format")?;
+                let parsed = match name.as_str() {
+                    "text" => OutputFormat::Text,
+                    "json" => OutputFormat::Json,
+                    other => {
+                        return Err(format!("unknown --format `{other}` (use `text` or `json`)"));
+                    }
+                };
+                if format.is_some_and(|previous| previous != parsed) {
+                    return Err("`--format` was given twice with different values".to_owned());
+                }
+                format = Some(parsed);
+            }
+            "--compiler-provenance" => {
+                if compiler_provenance.is_some() {
+                    return Err("`--compiler-provenance` was given twice".to_owned());
+                }
+                compiler_provenance = Some(value("--compiler-provenance")?);
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -141,12 +187,22 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             }
         }
     }
+    let format = match (format, json) {
+        (Some(OutputFormat::Text), true) => {
+            return Err("`--json` conflicts with `--format text`".to_owned());
+        }
+        (Some(format), _) => format,
+        (None, true) => OutputFormat::Json,
+        (None, false) => OutputFormat::Text,
+    };
     Ok(Parsed::Run(Options {
         mode,
         policy: policy.unwrap_or_else(|| PathBuf::from("ct-gate.toml")),
         target,
         objdump,
         report,
+        format,
+        compiler_provenance,
         inputs,
     }))
 }
@@ -204,7 +260,7 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
             return ExitCode::from(EXIT_INSPECTION_ERROR);
         }
     };
-    let report = match inspect(&options) {
+    let mut report = match inspect(&options) {
         Ok(report) => report,
         Err(message) => {
             eprintln!("INSPECTION ERROR: {message}");
@@ -214,7 +270,13 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
             return ExitCode::from(EXIT_INSPECTION_ERROR);
         }
     };
-    let text = report.render();
+    report
+        .caller_supplied_provenance
+        .clone_from(&options.compiler_provenance);
+    let text = match options.format {
+        OutputFormat::Text => report.render(),
+        OutputFormat::Json => report.render_json(),
+    };
     print!("{text}");
     if let Some(path) = &options.report
         && let Err(error) = std::fs::write(path, &text)
@@ -230,7 +292,7 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Parsed, parse};
+    use super::{OutputFormat, Parsed, parse};
     use crate::model::Mode;
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -276,6 +338,40 @@ mod tests {
         assert_eq!(linked.policy.to_str(), Some("ct-gate.toml"));
         assert!(linked.target.is_none());
         assert!(linked.report.is_some());
+        assert_eq!(linked.format, OutputFormat::Text);
+        assert!(linked.compiler_provenance.is_none());
+    }
+
+    #[test]
+    fn parses_json_output_and_caller_provenance() {
+        let Ok(Parsed::Run(json)) = parse(
+            "x",
+            &args(&[
+                "--format=json",
+                "--compiler-provenance",
+                "rustc 1.99.1 -C opt-level=3",
+                "asm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "a.s",
+            ]),
+        ) else {
+            panic!("json arguments were refused");
+        };
+        assert_eq!(json.format, OutputFormat::Json);
+        assert_eq!(
+            json.compiler_provenance.as_deref(),
+            Some("rustc 1.99.1 -C opt-level=3")
+        );
+
+        let Ok(Parsed::Run(shorthand)) = parse(
+            "x",
+            &args(&["linked", "--json", "--format", "json", "artifact"]),
+        ) else {
+            panic!("--json with --format json was refused");
+        };
+        assert_eq!(shorthand.format, OutputFormat::Json);
+        assert!(shorthand.compiler_provenance.is_none());
     }
 
     #[test]
@@ -297,6 +393,20 @@ mod tests {
             (&["linked", "--frobnicate", "a"], "unknown option"),
             (&["linked", "a", "--policy"], "needs a value"),
             (&["linked", "a", "--target="], "needs a value"),
+            (
+                &["asm", "--format", "yaml", "--target", "t", "a.s"],
+                "unknown --format",
+            ),
+            (&["linked", "a", "--format"], "needs a value"),
+            (
+                &["asm", "--json", "--format", "text", "--target", "t", "a.s"],
+                "conflicts with `--format text`",
+            ),
+            (
+                &["asm", "--format", "text", "--json", "--target", "t", "a.s"],
+                "conflicts with `--format text`",
+            ),
+            (&["linked", "a", "--compiler-provenance"], "needs a value"),
         ] {
             match parse("x", &args(list)) {
                 Err(message) => assert!(message.contains(needle), "{list:?}: {message}"),
