@@ -3,17 +3,22 @@
 //! Every rule reads instructions and nothing else, so each result is a
 //! statement about the instructions listed in the report:
 //!
-//! - `forbid_division`: no integer division instruction and no call to a
+//! - `forbid_division`: no integer or floating-point division instruction and no call to a
 //!   division routine of the compiler's support library.
 //! - `forbid_mnemonics`: none of the listed mnemonics.
-//! - `no_branches`: no conditional branch and no indirect jump.
+//! - `no_branches`: no conditional branch, indirect control flow or variable-time comparison.
+//! - `slice_ct_eq`: guarded single-loop comparison.
 //! - `require_wipe`: at least the stated number of zeroing stores and wipe
 //!   calls, each of which the report lists.
 //!
-//! The wipe rule reads the body top to bottom once. It knows a register
+//! The wipe rule scans reachable instructions. It knows a register
 //! holds zero only from instructions since the last point where control can
 //! join from elsewhere, and it does not follow calls. It can tell that a
 //! store writes zero. It cannot tell what the store overwrites.
+
+mod fill;
+mod flow;
+mod slice;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -205,7 +210,7 @@ fn is_jump(arch: Arch, insn: &Insn) -> bool {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => mnemonic.starts_with("jmp"),
-        Arch::Aarch64 => matches!(mnemonic, "b" | "br"),
+        Arch::Aarch64 => matches!(mnemonic, "b" | "br" | "braa" | "brab" | "braaz" | "brabz"),
     }
 }
 
@@ -221,12 +226,31 @@ pub fn unsupported_in_mode(rule: &SymbolRule, mode: Mode) -> Option<String> {
 }
 
 /// Applies every rule `rule` turns on to `body`. `shown` is the symbol name
-/// to use in findings.
+/// to use in findings. This isolated check has no verified callees. Use
+/// the inspection APIs for policies that delegate wipes.
 #[must_use]
 pub fn check(arch: Arch, format: Format, body: &Body, rule: &SymbolRule, shown: &str) -> Outcome {
+    check_with_helpers(arch, format, body, rule, shown, &BTreeSet::new())
+}
+
+pub(crate) fn check_with_helpers(
+    arch: Arch,
+    format: Format,
+    body: &Body,
+    rule: &SymbolRule,
+    shown: &str,
+    verified: &BTreeSet<&str>,
+) -> Outcome {
     let mut outcome = Outcome::default();
-    if rule.forbid_division {
-        division(arch, format, body, shown, &mut outcome);
+    if rule.forbid_division || rule.no_float_div {
+        division(
+            arch,
+            format,
+            body,
+            shown,
+            rule.forbid_division,
+            &mut outcome,
+        );
     }
     if !rule.forbid_mnemonics.is_empty() {
         mnemonics(body, rule, shown, &mut outcome);
@@ -234,8 +258,14 @@ pub fn check(arch: Arch, format: Format, body: &Body, rule: &SymbolRule, shown: 
     if rule.no_branches {
         branches(arch, body, rule, shown, &mut outcome);
     }
+    if rule.no_branches || rule.slice_ct_eq {
+        compare_helpers(arch, format, body, shown, &mut outcome);
+    }
+    if rule.slice_ct_eq {
+        slice::check(arch, body, shown, &mut outcome);
+    }
     if rule.require_wipe {
-        wipe(arch, format, body, rule, shown, &mut outcome);
+        wipe(arch, format, body, rule, shown, verified, &mut outcome);
     }
     outcome
 }
@@ -276,24 +306,84 @@ fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
         })
 }
 
-fn division(arch: Arch, format: Format, body: &Body, shown: &str, outcome: &mut Outcome) {
-    let hardware = match arch {
-        Arch::X86_64 => X86_DIVISION,
-        Arch::Aarch64 => AARCH64_DIVISION,
+fn compare_helpers(arch: Arch, format: Format, body: &Body, shown: &str, outcome: &mut Outcome) {
+    let before = outcome.findings.len();
+    for insn in &body.insns {
+        if !is_call(arch, insn) && !is_jump(arch, insn) {
+            continue;
+        }
+        let mut names = insn.target_symbol.iter().chain(&insn.slot_symbol);
+        if let Some(raw) = names.find(|raw| {
+            spellings(plain_target(raw), format).iter().any(|name| {
+                let leaf = name.rsplit("::").next().unwrap_or(name);
+                matches!(
+                    leaf,
+                    "memcmp"
+                        | "bcmp"
+                        | "__memcmpeq"
+                        | "wmemcmp"
+                        | "_memcmp"
+                        | "_bcmp"
+                        | "___memcmpeq"
+                        | "_wmemcmp"
+                )
+            })
+        }) {
+            outcome.findings.push(finding(
+                shown,
+                "forbid_vt_compare",
+                insn,
+                format!("variable-time comparison helper `{raw}`"),
+            ));
+        }
+    }
+    let found = outcome.findings.len().saturating_sub(before);
+    outcome.checks.push(Check {
+        rule: "forbid_vt_compare",
+        passed: found == 0,
+        summary: format!("{found} variable-time comparison calls or tail calls"),
+        observed: Vec::new(),
+    });
+}
+
+fn division(
+    arch: Arch,
+    format: Format,
+    body: &Body,
+    shown: &str,
+    integer: bool,
+    outcome: &mut Outcome,
+) {
+    let rule = if integer {
+        "forbid_division"
+    } else {
+        "no_float_div"
     };
     let before = outcome.findings.len();
     for insn in &body.insns {
-        if hardware.contains(&base_mnemonic(&insn.mnemonic)) {
+        let op = base_mnemonic(&insn.mnemonic);
+        let (float, hardware) = match arch {
+            Arch::X86_64 => (
+                matches!(op, "divss" | "divsd" | "divps" | "divpd") || op.starts_with("vdiv"),
+                X86_DIVISION,
+            ),
+            Arch::Aarch64 => (op == "fdiv" || op.starts_with("fdiv."), AARCH64_DIVISION),
+        };
+        if float {
             outcome.findings.push(finding(
                 shown,
-                "forbid_division",
+                rule,
                 insn,
-                "integer division instruction",
+                "floating-point division instruction",
             ));
-        } else if let Some(routine) = division_routine(format, insn) {
+        } else if integer && hardware.contains(&op) {
+            outcome
+                .findings
+                .push(finding(shown, rule, insn, "integer division instruction"));
+        } else if integer && let Some(routine) = division_routine(format, insn) {
             outcome.findings.push(finding(
                 shown,
-                "forbid_division",
+                rule,
                 insn,
                 format!("reference to the division routine `{routine}`"),
             ));
@@ -301,7 +391,7 @@ fn division(arch: Arch, format: Format, body: &Body, shown: &str, outcome: &mut 
     }
     let found = outcome.findings.len().saturating_sub(before);
     outcome.checks.push(Check {
-        rule: "forbid_division",
+        rule,
         passed: found == 0,
         summary: format!(
             "{found} division instructions or division-routine calls in {} instructions",
@@ -404,6 +494,30 @@ struct WipeScan {
     wipe_calls: Vec<String>,
     /// Things seen and not counted, with the reason.
     notes: Vec<String>,
+    max_fill: u64,
+    loop_wipe: bool,
+    loop_call: bool,
+}
+
+struct WipeContext<'a> {
+    arch: Arch,
+    format: Format,
+    body: &'a Body,
+    rule: &'a SymbolRule,
+    flow: flow::Flow,
+    verified: &'a BTreeSet<&'a str>,
+}
+
+impl WipeScan {
+    fn record_store(&mut self, ctx: &WipeContext<'_>, i: usize, line: String) {
+        self.loop_wipe |= ctx.flow.cyclic.contains(&i);
+        self.zero_stores.push(line);
+        if ctx.rule.min_memset_bytes > 0
+            && let Some(bytes) = fill::store(ctx.arch, ctx.body, i)
+        {
+            self.max_fill = self.max_fill.max(bytes);
+        }
+    }
 }
 
 fn wipe(
@@ -412,12 +526,30 @@ fn wipe(
     body: &Body,
     rule: &SymbolRule,
     shown: &str,
+    verified: &BTreeSet<&str>,
     outcome: &mut Outcome,
 ) {
-    let scan = match arch {
-        Arch::X86_64 => scan_x86_64(format, body, rule),
-        Arch::Aarch64 => scan_aarch64(format, body, rule),
+    let ctx = WipeContext {
+        arch,
+        format,
+        body,
+        rule,
+        verified,
+        flow: flow::Flow::new(
+            arch,
+            body,
+            rule.require_wipe_in_loop || rule.require_call_in_loop.is_some(),
+        ),
     };
+    let mut scan = match arch {
+        Arch::X86_64 => scan_x86_64(&ctx),
+        Arch::Aarch64 => scan_aarch64(&ctx),
+    };
+    let dead = body.insns.len().saturating_sub(ctx.flow.reachable.len());
+    if dead > 0 {
+        scan.notes
+            .push(format!("not counted: {dead} unreachable instructions"));
+    }
     let ops = scan.zero_stores.len().saturating_add(scan.wipe_calls.len());
     let floor = usize::try_from(rule.min_wipe_ops).unwrap_or(usize::MAX);
     let barrier_floor = usize::try_from(rule.min_barriers).unwrap_or(usize::MAX);
@@ -456,7 +588,7 @@ fn wipe(
         outcome.findings.push(Finding {
             symbol: shown.to_owned(),
             rule: "require_wipe",
-            at: start,
+            at: start.clone(),
             instruction: format!("(whole body, {} instructions)", body.insns.len()),
             detail: format!(
                 "{} inline-assembly barriers observed, below the floor of {barrier_floor}",
@@ -464,15 +596,71 @@ fn wipe(
             ),
         });
     }
-    let mut observed = scan.zero_stores;
-    observed.extend(scan.wipe_calls);
-    observed.extend(scan.notes);
+    let mut observed = std::mem::take(&mut scan.zero_stores);
+    observed.append(&mut scan.wipe_calls);
+    observed.append(&mut scan.notes);
     outcome.checks.push(Check {
         rule: "require_wipe",
         passed: ops_ok && barriers_ok,
         summary,
         observed,
     });
+
+    wipe_details(body, rule, shown, &start, &scan, outcome);
+}
+
+fn wipe_details(
+    body: &Body,
+    rule: &SymbolRule,
+    shown: &str,
+    start: &str,
+    scan: &WipeScan,
+    outcome: &mut Outcome,
+) {
+    let mut detail = |name: &'static str, passed: bool, message: String| {
+        if !passed {
+            outcome.findings.push(Finding {
+                symbol: shown.to_owned(),
+                rule: name,
+                at: start.to_owned(),
+                instruction: format!("(whole body, {} instructions)", body.insns.len()),
+                detail: message.clone(),
+            });
+        }
+        outcome.checks.push(Check {
+            rule: name,
+            passed,
+            summary: message,
+            observed: Vec::new(),
+        });
+    };
+    if rule.min_memset_bytes > 0 {
+        detail(
+            "min_memset_bytes",
+            scan.max_fill >= u64::from(rule.min_memset_bytes),
+            format!(
+                "largest proven zero fill is {} bytes, floor {}",
+                scan.max_fill, rule.min_memset_bytes
+            ),
+        );
+    }
+    if rule.require_wipe_in_loop {
+        detail(
+            "require_wipe_in_loop",
+            scan.loop_wipe,
+            format!("counted wipe on a reachable cycle: {}", scan.loop_wipe),
+        );
+    }
+    if let Some(helper) = &rule.require_call_in_loop {
+        detail(
+            "require_call_in_loop",
+            scan.loop_call,
+            format!(
+                "counted call to `{helper}` on a reachable cycle: {}",
+                scan.loop_call
+            ),
+        );
+    }
 }
 
 /// What a call does for the wipe rule.
@@ -491,7 +679,11 @@ enum CallKind {
 fn call_kind(format: Format, rule: &SymbolRule, raw: &str) -> CallKind {
     let names = spellings(plain_target(raw), format);
     let has = |wanted: &str| names.iter().any(|name| name == wanted);
-    if has("memset") || has("explicit_memset") {
+    if has("memset")
+        || has("explicit_memset")
+        || has("memset_explicit")
+        || has("compiler_builtins::mem::memset")
+    {
         return CallKind::Memset;
     }
     for zeroing in ["bzero", "__bzero", "explicit_bzero"] {
@@ -499,7 +691,12 @@ fn call_kind(format: Format, rule: &SymbolRule, raw: &str) -> CallKind {
             return CallKind::Zeroing(zeroing);
         }
     }
-    if rule.wipe_calls.iter().any(|listed| has(listed)) {
+    if rule
+        .wipe_calls
+        .iter()
+        .chain(&rule.require_call_in_loop)
+        .any(|listed| has(listed))
+    {
         return CallKind::Listed;
     }
     CallKind::Other
@@ -508,18 +705,16 @@ fn call_kind(format: Format, rule: &SymbolRule, raw: &str) -> CallKind {
 /// Records a call for the wipe rule. `fill_is_zero` says whether the
 /// register that carries `memset`'s fill value is known to hold zero.
 fn record_call(
-    format: Format,
-    rule: &SymbolRule,
+    ctx: &WipeContext<'_>,
+    i: usize,
     insn: &Insn,
     callee: &str,
     fill_is_zero: bool,
     scan: &mut WipeScan,
 ) {
-    let listed = rule.wipe_calls.iter().any(|listed| {
-        spellings(plain_target(callee), format)
-            .iter()
-            .any(|name| name == listed)
-    });
+    let format = ctx.format;
+    let rule = ctx.rule;
+    let before = scan.wipe_calls.len();
     let line = |why: &str| {
         format!(
             "wipe call at {}: {} -> {} ({why})",
@@ -530,16 +725,38 @@ fn record_call(
     };
     match call_kind(format, rule, callee) {
         CallKind::Memset if fill_is_zero => {
-            scan.wipe_calls.push(line("memset with a zero fill value"));
+            let bytes = fill::memset(ctx.arch, ctx.body, i);
+            if bytes == Some(0) {
+                scan.notes
+                    .push(format!("not counted: zero-length memset at {}", insn.at));
+                return;
+            }
+            let mut evidence = line("memset with a zero fill value");
+            if let Some(bytes) = bytes {
+                scan.max_fill = scan.max_fill.max(bytes);
+                let _ = write!(evidence, ", {bytes} bytes");
+            }
+            scan.wipe_calls.push(evidence);
         }
-        CallKind::Memset if listed => scan.wipe_calls.push(line("listed in wipe_calls")),
         CallKind::Memset => scan.notes.push(format!(
             "not counted: call to memset at {}: the fill value is not shown to be zero",
             insn.at
         )),
         CallKind::Zeroing(name) => scan.wipe_calls.push(line(&format!("{name} writes zeros"))),
-        CallKind::Listed => scan.wipe_calls.push(line("listed in wipe_calls")),
+        CallKind::Listed if ctx.verified.contains(plain_target(callee)) => {
+            scan.wipe_calls.push(line("listed in wipe_calls"));
+        }
+        CallKind::Listed => scan.notes.push(format!(
+            "not counted: unverified wipe helper `{callee}` at {}",
+            insn.at
+        )),
         CallKind::Other => {}
+    }
+    if scan.wipe_calls.len() > before && ctx.flow.cyclic.contains(&i) {
+        scan.loop_wipe = true;
+        if let Some(helper) = &rule.require_call_in_loop {
+            scan.loop_call |= spellings(plain_target(callee), format).contains(helper);
+        }
     }
 }
 
@@ -856,11 +1073,15 @@ fn x86_callee(insn: &Insn, state: &X86State) -> Option<String> {
     clippy::too_many_lines,
     reason = "one pass with one arm per instruction family reads best in one place"
 )]
-fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
+fn scan_x86_64(ctx: &WipeContext<'_>) -> WipeScan {
+    let body = ctx.body;
     let mut scan = WipeScan::default();
     let mut state = X86State::default();
     let mut prev: Option<&Insn> = None;
     for (idx, insn) in body.insns.iter().enumerate() {
+        if !ctx.flow.reachable.contains(&idx) {
+            continue;
+        }
         if body.join_points.contains(&idx) {
             state.forget_all();
         }
@@ -873,7 +1094,7 @@ fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
 
         if let Some(accumulator) = x86_stos_accumulator(mnemonic) {
             if state.is_zero(accumulator) {
-                scan.zero_stores.push(store("zeroing store"));
+                scan.record_store(ctx, idx, store("zeroing store"));
             }
             state.forget("%rdi");
             if repeated {
@@ -886,7 +1107,7 @@ fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
             let leaves = is_call(Arch::X86_64, insn) || insn.target_local.is_none();
             if leaves && let Some(callee) = x86_callee(insn, &state) {
                 let fill_is_zero = state.is_zero("%esi");
-                record_call(format, rule, insn, &callee, fill_is_zero, &mut scan);
+                record_call(ctx, idx, insn, &callee, fill_is_zero, &mut scan);
             }
             if is_call(Arch::X86_64, insn) {
                 state.zero.clear();
@@ -905,7 +1126,7 @@ fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
             if x86_is_memory(dst) {
                 let zero = x86_is_zero_immediate(src) || state.is_zero(src);
                 if zero && !x86_is_stack_probe(before, insn) {
-                    scan.zero_stores.push(store("zeroing store"));
+                    scan.record_store(ctx, idx, store("zeroing store"));
                 }
             } else if x86_is_register(dst) {
                 if x86_is_zero_immediate(src) || state.is_zero(src) {
@@ -925,7 +1146,7 @@ fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
             && x86_is_zero_immediate(src)
         {
             if x86_is_memory(dst) {
-                scan.zero_stores.push(store("zeroing store"));
+                scan.record_store(ctx, idx, store("zeroing store"));
             } else {
                 state.set_zero(dst, false);
             }
@@ -937,7 +1158,7 @@ fn scan_x86_64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
         {
             if x86_is_memory(dst) {
                 if state.is_zero(src) {
-                    scan.zero_stores.push(store("zeroing store"));
+                    scan.record_store(ctx, idx, store("zeroing store"));
                 }
             } else if state.is_zero(src) {
                 state.set_zero(dst, mnemonic.starts_with('v'));
@@ -1060,11 +1281,15 @@ fn aarch64_callee(insn: &Insn, symbols: &BTreeMap<String, String>) -> Option<Str
     None
 }
 
-fn scan_aarch64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
+fn scan_aarch64(ctx: &WipeContext<'_>) -> WipeScan {
+    let body = ctx.body;
     let mut scan = WipeScan::default();
     let mut zero: BTreeSet<String> = BTreeSet::new();
     let mut symbols: BTreeMap<String, String> = BTreeMap::new();
     for (idx, insn) in body.insns.iter().enumerate() {
+        if !ctx.flow.reachable.contains(&idx) {
+            continue;
+        }
         if body.join_points.contains(&idx) {
             zero.clear();
             symbols.clear();
@@ -1084,7 +1309,7 @@ fn scan_aarch64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
                     .iter()
                     .all(|source| aarch64_is_zero_source(source, &zero))
             {
-                scan.zero_stores.push(store("zeroing store"));
+                scan.record_store(ctx, idx, store("zeroing store"));
             }
             if let Some(base) = aarch64_writeback_base(&insn.operands) {
                 zero.remove(&base);
@@ -1095,7 +1320,7 @@ fn scan_aarch64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
 
         // `dc zva` zeroes a whole block of memory.
         if mnemonic == "dc" && ops.first().copied() == Some("zva") {
-            scan.zero_stores.push(store("zeroing store"));
+            scan.record_store(ctx, idx, store("zeroing store"));
             continue;
         }
 
@@ -1103,7 +1328,7 @@ fn scan_aarch64(format: Format, body: &Body, rule: &SymbolRule) -> WipeScan {
             let leaves = is_call(Arch::Aarch64, insn) || insn.target_local.is_none();
             if leaves && let Some(callee) = aarch64_callee(insn, &symbols) {
                 let fill_is_zero = zero.contains("g1");
-                record_call(format, rule, insn, &callee, fill_is_zero, &mut scan);
+                record_call(ctx, idx, insn, &callee, fill_is_zero, &mut scan);
             }
             if is_call(Arch::Aarch64, insn) {
                 zero.clear();
@@ -1324,7 +1549,7 @@ mod tests {
         let clean = body(&[
             "movq\t%rdi, %rax",
             "mulq\t%rcx",
-            "divsd\t%xmm1, %xmm0",
+            "mulsd\t%xmm1, %xmm0",
             "retq",
         ]);
         assert_eq!(
@@ -1343,7 +1568,7 @@ mod tests {
             check(Arch::Aarch64, Format::Elf, &arm, &r, "f")
                 .findings
                 .len(),
-            2
+            3
         );
 
         let mut call = body(&["callq\t0x1000", "callq\t__umodti3@plt"]);
@@ -1644,7 +1869,7 @@ mod tests {
             .0,
             1
         );
-        // A listed helper, by its Rust path, under both mangling schemes.
+        // Neither mangling scheme is sufficient evidence without a checked body.
         for raw in [
             "_ZN8ct_prims10wipe_limbs17h6299051ea4373fa5E",
             "_RNvCsiuPzwDd4vRc_8ct_prims10wipe_limbs",
@@ -1658,7 +1883,7 @@ mod tests {
                         b.insns[0].target_symbol = Some(raw.into());
                     }
                 ),
-                (1, true)
+                (0, false)
             );
         }
         // An unlisted helper is not a wipe; a jump inside the body is not a call.

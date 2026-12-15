@@ -42,7 +42,7 @@ CS_PATTERNS='/(home|Users|Volumes)/[A-Za-z]
 
 # Email addresses, except the project's own and documentation examples.
 EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b'
-EMAIL_OK='@(thulite\.ca|example\.(com|org))'
+EMAIL_OK=':oss@thulite\.ai$|@(thulite\.ca|example\.(com|org))'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

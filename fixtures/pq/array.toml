@@ -1,0 +1,5 @@
+version = 1
+
+[[symbol]]
+name = "array_equal"
+no_branches = true

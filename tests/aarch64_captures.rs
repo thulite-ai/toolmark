@@ -440,8 +440,12 @@ fn emitted_assembly_three_exits() {
         .expect_text("fixture_mix_and_wipe: require_wipe:");
         // The library crate's assembly was left out: its symbol is not there.
         asm(dir, &["clean"], target, "fixtures/ct-gate.toml")
-            .expect_exit(2)
-            .expect_text("ct_prims::wipe_limbs: not present in assembly, not checked");
+            .expect_exit(1)
+            .expect_text("RULE FAILURE: fixture_wipe_via_helper: require_wipe")
+            .expect_text("not counted: unverified wipe helper")
+            .expect_text(
+                "INSPECTION ERROR: ct_prims::wipe_limbs: not present in assembly, not checked",
+            );
         asm(
             dir,
             &["inlined", "ct-prims"],

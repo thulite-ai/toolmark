@@ -36,13 +36,33 @@ pub enum Selector {
     /// Every function whose demangled name starts with this text. The empty
     /// prefix selects every function in the input.
     Prefix(String),
+    /// Every Drop implementation on a type in this crate or module.
+    DropImpls(String),
 }
 
 impl fmt::Display for Selector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Name(name) => write!(f, "{name}"),
+            Self::DropImpls(path) => write!(f, "drop_impls \"{path}\""),
             Self::Prefix(prefix) => write!(f, "prefix \"{prefix}\""),
+        }
+    }
+}
+
+impl Selector {
+    pub(crate) fn matches(&self, spelling: &str) -> bool {
+        match self {
+            Self::Name(name) => name == spelling,
+            Self::Prefix(prefix) => spelling.starts_with(prefix),
+            Self::DropImpls(path) => spelling
+                .strip_prefix('<')
+                .and_then(|s| {
+                    s.strip_suffix(" as core::ops::drop::Drop>::drop")
+                        .or_else(|| s.strip_suffix(" as core::ops::Drop>::drop"))
+                })
+                .and_then(|ty| ty.strip_prefix(path))
+                .is_some_and(|rest| rest.starts_with("::")),
         }
     }
 }
@@ -60,13 +80,17 @@ pub struct SymbolRule {
     pub arch: Option<Arch>,
     /// Apply the entry in this mode only.
     pub mode: Option<Mode>,
-    /// Fail on an integer division instruction or a call to a division
+    /// Fail on an integer or floating-point division instruction or a call to a division
     /// routine of the compiler's support library.
     pub forbid_division: bool,
+    /// Ban floating-point division alone.
+    pub no_float_div: bool,
     /// Fail on any of these mnemonics.
     pub forbid_mnemonics: Vec<String>,
     /// Fail on a conditional branch or an indirect jump.
     pub no_branches: bool,
+    /// Require the guarded single-loop shape of a slice comparison.
+    pub slice_ct_eq: bool,
     /// With `no_branches`: accept a conditional branch back to an earlier
     /// instruction of the same symbol (the closing branch of a loop).
     pub allow_loop_back_edges: bool,
@@ -78,7 +102,13 @@ pub struct SymbolRule {
     /// With `require_wipe`, in assembly mode: the least number of
     /// inline-assembly barrier markers.
     pub min_barriers: u32,
-    /// With `require_wipe`: functions a call to which counts as a wipe.
+    /// Minimum bytes in one proven zero fill.
+    pub min_memset_bytes: u32,
+    /// Require at least one counted wipe on a reachable cycle.
+    pub require_wipe_in_loop: bool,
+    /// Require a counted call to this helper on a reachable cycle.
+    pub require_call_in_loop: Option<String>,
+    /// Helpers whose own wipe must be verified before counting their calls.
     pub wipe_calls: Vec<String>,
     /// Whether the symbol may be absent from the input. When it is absent
     /// the report says it was not checked, and that is not an error.
@@ -291,15 +321,21 @@ impl Policy {
 fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     let mut name = None;
     let mut prefix = None;
+    let mut drops = None;
     let mut min_wipe_ops = None;
     let mut rule = SymbolRule {
         selector: Selector::Name(String::new()),
         arch: None,
         mode: None,
         forbid_division: false,
+        no_float_div: false,
         forbid_mnemonics: Vec::new(),
         no_branches: false,
         allow_loop_back_edges: false,
+        slice_ct_eq: false,
+        min_memset_bytes: 0,
+        require_wipe_in_loop: false,
+        require_call_in_loop: None,
         require_wipe: false,
         min_wipe_ops: 1,
         min_barriers: 0,
@@ -311,6 +347,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     for entry in &table.entries {
         match entry.key.as_str() {
             "name" => name = Some(as_str(entry)?.to_owned()),
+            "drop_impls" => drops = Some(as_str(entry)?.to_owned()),
             "prefix" => prefix = Some(as_str(entry)?.to_owned()),
             "arch" => {
                 let text = as_str(entry)?;
@@ -333,6 +370,22 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
                 rule.mode = Some(mode);
             }
             "forbid_division" => rule.forbid_division = as_bool(entry)?,
+            "no_float_div" => rule.no_float_div = as_bool(entry)?,
+            "slice_ct_eq" => rule.slice_ct_eq = as_bool(entry)?,
+            "require_wipe_in_loop" => rule.require_wipe_in_loop = as_bool(entry)?,
+            "require_call_in_loop" => {
+                let helper = as_str(entry)?;
+                if helper.trim().is_empty() {
+                    return bad(entry.line, "expected a helper name");
+                }
+                rule.require_call_in_loop = Some(helper.to_owned());
+            }
+            "min_memset_bytes" => {
+                rule.min_memset_bytes = as_count(entry)?;
+                if rule.min_memset_bytes == 0 {
+                    return bad(entry.line, "`min_memset_bytes` must be at least 1");
+                }
+            }
             "forbid_mnemonics" => {
                 rule.forbid_mnemonics = as_names(entry)?
                     .iter()
@@ -350,16 +403,31 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
             other => return bad(entry.line, format!("unknown key `{other}`")),
         }
     }
-    rule.selector = match (name, prefix) {
-        (Some(name), None) => {
+    rule.selector = match (name, prefix, drops) {
+        (Some(name), None, None) => {
             if name.trim().is_empty() || name != name.trim() {
                 return bad(table.line, "`name` is empty or has spaces around it");
             }
             Selector::Name(name)
         }
-        (None, Some(prefix)) => Selector::Prefix(prefix),
-        (Some(_), Some(_)) => return bad(table.line, "give `name` or `prefix`, not both"),
-        (None, None) => return bad(table.line, "the entry needs a `name` or a `prefix`"),
+        (None, Some(prefix), None) => Selector::Prefix(prefix),
+        (None, None, Some(path)) => {
+            let path = path.strip_suffix("::").unwrap_or(&path);
+            if path.split("::").any(|p| p.is_empty() || p.trim() != p) {
+                return bad(
+                    table.line,
+                    "expected a crate or module path in `drop_impls`",
+                );
+            }
+            Selector::DropImpls(path.to_owned())
+        }
+        (None, None, None) => {
+            return bad(
+                table.line,
+                "the entry needs a `name` or a `prefix` or `drop_impls`",
+            );
+        }
+        _ => return bad(table.line, "give one selector, not both or all three"),
     };
     if let Some((floor, line)) = min_wipe_ops {
         if floor == 0 {
@@ -368,14 +436,16 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         rule.min_wipe_ops = floor;
     }
     let no_rule = !rule.forbid_division
+        && !rule.no_float_div
         && rule.forbid_mnemonics.is_empty()
+        && !rule.slice_ct_eq
         && !rule.no_branches
         && !rule.require_wipe;
     if no_rule {
         return bad(
             table.line,
             format!(
-                "the entry for `{}` turns no rule on (set forbid_division, forbid_mnemonics, no_branches or require_wipe)",
+                "the entry for `{}` turns no rule on (set forbid_division, forbid_mnemonics, no_branches, slice_ct_eq or require_wipe)",
                 rule.selector
             ),
         );
@@ -386,18 +456,22 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
             "`allow_loop_back_edges` needs `no_branches = true`",
         );
     }
-    let wipe_detail =
-        min_wipe_ops.is_some() || rule.min_barriers > 0 || !rule.wipe_calls.is_empty();
-    if wipe_detail && !rule.require_wipe {
-        return bad(
-            table.line,
-            "`min_wipe_ops`, `min_barriers` and `wipe_calls` need `require_wipe = true`",
-        );
+    if rule.slice_ct_eq && rule.no_branches {
+        return bad(table.line, "choose either `slice_ct_eq` or `no_branches`");
     }
-    if rule.all_matches && matches!(rule.selector, Selector::Prefix(_)) {
+    let wipe_detail = rule.min_memset_bytes > 0
+        || rule.require_wipe_in_loop
+        || rule.require_call_in_loop.is_some()
+        || min_wipe_ops.is_some()
+        || rule.min_barriers > 0
+        || !rule.wipe_calls.is_empty();
+    if wipe_detail && !rule.require_wipe {
+        return bad(table.line, "wipe options need `require_wipe = true`");
+    }
+    if rule.all_matches && !matches!(rule.selector, Selector::Name(_)) {
         return bad(
             table.line,
-            "`all_matches` goes with `name`; a `prefix` entry always checks every match",
+            "`all_matches` goes with `name`; a group selector always checks every match",
         );
     }
     Ok(rule)

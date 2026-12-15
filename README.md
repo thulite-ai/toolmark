@@ -111,8 +111,8 @@ are `#[inline(never)]`; the fixtures in `fixtures/` are written that way.
 
 ## What a report holds
 
-This is the regressed `leaky-div` fixture (paths shortened, symbols that
-pass left out):
+Both samples use Rust 1.100.1 and LLVM 23.1.5 on x86-64 Linux. This
+excerpt shows the regressed `leaky-div` fixture with shortened paths.
 
 ```text
 crypto-ct-gate 0.1.0
@@ -120,37 +120,40 @@ mode: linked
 claim: linked: this run read the disassembly of the final linked artifact, after link-time optimization. It covers only the symbols that still exist there.
 target: x86_64-unknown-linux-gnu (x86_64)
 input: target/release/consumer-leaky-div
-input sha256: b8ba98de96041686ee10d2dd6530efc58b951f224b93903d02c57b8bcf79881d
+input sha256: e35d4f969c6db9a8e43ab0e8a800a05a2ce90cc2a825ec678cf8a55d22f67c70
 file format: elf64-x86-64 (1 file or archive member(s))
 target source: the host of rustc; pass --target to state it
-disassembler: .../bin/llvm-objdump (LLVM version 22.1.2-rust-1.96.0-stable)
+disassembler: .../bin/llvm-objdump (LLVM version 23.1.5-rust-1.100.1-stable)
 disassembler runs: --syms, --dynamic-reloc (read), -d -r -z
 policy: fixtures/ct-gate.toml
 policy sha256: 63472937075e9d48a26c6d9b6cdbe4cf161b238c2df63e56c6c51890c56b8104
 
 checked (linked claims, 7 symbols):
+  ...
   symbol fixture_reduce
     policy: `fixture_reduce` (policy line 15)
-    resolved: 0x100d0..0x10103 (51 bytes, 19 instructions, size from the symbol table) in .text
+    resolved: 0x101e0..0x10213 (51 bytes, 19 instructions, size from the symbol table) in .text
     forbid_division: FAILED: 2 division instructions or division-routine calls in 19 instructions
     no_branches: FAILED: 2 conditional branches or indirect jumps in 19 instructions
+    forbid_vt_compare: ok: 0 variable-time comparison calls or tail calls
   symbol fixture_mix_and_wipe
     policy: `fixture_mix_and_wipe` (policy line 21)
-    resolved: 0x10040..0x100c1 (129 bytes, 24 instructions, size from the symbol table) in .text
+    resolved: 0x10150..0x101d1 (129 bytes, 24 instructions, size from the symbol table) in .text
     forbid_division: ok: 0 division instructions or division-routine calls in 24 instructions
     no_branches: ok: 0 conditional branches or indirect jumps in 24 instructions
+    forbid_vt_compare: ok: 0 variable-time comparison calls or tail calls
     require_wipe: ok: 4 zeroing stores and 0 wipe calls observed; the floor is 4
-      zeroing store at 0x1009c: movq $0x0, -0x8(%rsp)
-      zeroing store at 0x100a5: movq $0x0, -0x10(%rsp)
-      zeroing store at 0x100ae: movq $0x0, -0x18(%rsp)
-      zeroing store at 0x100b7: movq $0x0, -0x20(%rsp)
+      zeroing store at 0x101ac: movq $0x0, -0x8(%rsp)
+      zeroing store at 0x101b5: movq $0x0, -0x10(%rsp)
+      zeroing store at 0x101be: movq $0x0, -0x18(%rsp)
+      zeroing store at 0x101c7: movq $0x0, -0x20(%rsp)
   ...
 
 rule failures (4):
-  RULE FAILURE: fixture_reduce: forbid_division: `divq %rsi` at 0x100e6: integer division instruction
-  RULE FAILURE: fixture_reduce: forbid_division: `divl %esi` at 0x100f1: integer division instruction
-  RULE FAILURE: fixture_reduce: no_branches: `je 0x100f6` at 0x100d3: conditional branch
-  RULE FAILURE: fixture_reduce: no_branches: `je 0x100ed` at 0x100df: conditional branch
+  RULE FAILURE: fixture_reduce: forbid_division: `divq %rsi` at 0x101f6: integer division instruction
+  RULE FAILURE: fixture_reduce: forbid_division: `divl %esi` at 0x10201: integer division instruction
+  RULE FAILURE: fixture_reduce: no_branches: `je 0x10206` at 0x101e3: conditional branch
+  RULE FAILURE: fixture_reduce: no_branches: `je 0x101fd` at 0x101ef: conditional branch
 
 result: RULE FAILURE: 4 instruction(s) break a rule. (exit 1)
 ```
@@ -169,15 +172,21 @@ function (or group of functions).
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | One function. Exactly one of `name` and `prefix` is required. |
+| `name` | string | One function. Choose one of `name`, `prefix`, or `drop_impls`. |
 | `prefix` | string | Every function whose name starts with this text. `""` selects every function in the input. |
-| `forbid_division` | bool | Fail on an integer division instruction (`div`, `idiv` on x86-64; `udiv`, `sdiv` on AArch64) and on a call to a division routine of the compiler's support library (`__udivti3`, `__umodti3`, `__aeabi_uidiv` and the like). |
+| `drop_impls` | string | Every demangled `<path::Type as core::ops::drop::Drop>::drop` under this crate or module path. Applies to the implementing type, excluding similarly named modules and `drop_in_place` glue. |
+| `no_float_div` | bool | Reject floating-point division alone (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*` and AArch64 `fdiv`). |
+| `forbid_division` | bool | Includes `no_float_div`. Also fail on an integer division instruction (`div`, `idiv` on x86-64; `udiv`, `sdiv` on AArch64) and on a call to a division routine of the compiler's support library (`__udivti3`, `__umodti3`, `__aeabi_uidiv` and the like). |
 | `forbid_mnemonics` | array of strings | Fail on any of these mnemonics, for example `["divsd", "fdiv"]`. |
-| `no_branches` | bool | Fail on a conditional branch (`jcc`, `loop`; `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), an indirect jump (`jmp *%reg`, a jump table, mutable `jmp *slot(%rip)`, `br`), and an indirect call (`call *%reg`, mutable `call *slot(%rip)`, `blr`). Verified linker GOT slots (`*sym@GOTPCREL(%rip)` or resolved dynamic-relocation slots) are fixed targets and are not flagged. |
+| `no_branches` | bool | Fail on a conditional branch (`jcc`, `loop`; `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), an indirect jump (`jmp *%reg`, a jump table, mutable `jmp *slot(%rip)`, `br`), and an indirect call (`call *%reg`, mutable `call *slot(%rip)`, `blr`). Verified linker GOT slots (`*sym@GOTPCREL(%rip)` or resolved dynamic-relocation slots) are fixed targets. Calls and tail calls to `memcmp`, `bcmp`, `__memcmpeq` and `wmemcmp` still fail as `forbid_vt_compare`. |
+| `slice_ct_eq` | bool | Check a scalar byte-slice equality loop with public length guards. Use instead of `no_branches`. Includes the comparison-helper ban. |
 | `allow_loop_back_edges` | bool | With `no_branches`: accept a conditional branch back to an earlier instruction of the same symbol, and list it. |
 | `require_wipe` | bool | Require zeroing stores or wipe calls in the body. |
 | `min_wipe_ops` | integer ≥ 1 | With `require_wipe`: the least number of zeroing stores and wipe calls together. Default 1. |
-| `wipe_calls` | array of strings | With `require_wipe`: functions a call to which counts as a wipe. |
+| `wipe_calls` | array of strings | With `require_wipe`, count calls to these helpers only after their own `require_wipe` entry passes in the same run. |
+| `min_memset_bytes` | integer ≥ 1 | With `require_wipe`, require one reachable, proven zero fill of at least this many bytes. |
+| `require_wipe_in_loop` | bool | With `require_wipe`, require a counted store or call on a reachable control-flow cycle. |
+| `require_call_in_loop` | string | With `require_wipe`, require a counted call to this specific helper on a reachable cycle. This also lists the helper. |
 | `min_barriers` | integer | With `require_wipe`, `asm` mode only: the least number of matched inline-assembly marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, or `InlineAsm Start`/`InlineAsm End`) in the body. |
 | `allow_inlined` | bool | The symbol may be absent. It is then reported as "not present in linked artifact, not checked" and the run can still pass. Default `false`: absence is an inspection error. |
 | `all_matches` | bool | With `name`: check every function the name matches. Default `false`: more than one match is an inspection error. |
@@ -237,27 +246,38 @@ named by its raw name only. Names from other languages are matched raw.
 
 ## What the rules do and do not show
 
-Every rule reads instructions inside the named body and nothing else.
-
-- **`forbid_division`** looks for integer division. It does not look for
-  floating-point division (add those mnemonics with `forbid_mnemonics`) or
-  for other instructions whose timing can depend on data on some processors.
+- **`forbid_division`** covers integer and floating-point division and known integer division helpers. Other instructions can also have data-dependent timing.
 - **`no_branches`** flags every conditional branch, whether or not it depends
-  on a secret. The gate does no data-flow analysis; a branch on a public
-  length fails too, unless it is a loop back-edge you allowed. Indirect
+  on a secret. A branch on a public length fails too, unless it is a
+  loop back-edge you allowed. Indirect
   jumps and indirect calls (including non-GOT `*(%rip)` slots and AArch64
   `br`/`blr`) are flagged, and so are x86-64 string instructions that stop
   early on the data they read (`repe`, `repne`). Conditional moves, selects,
-  direct calls, and verified linker GOT calls/tail-jumps are not branches.
-- **`require_wipe`** counts stores of zero to memory (an immediate zero, a
-  register the body just zeroed, the AArch64 zero register, `rep stos` with a
-  zero accumulator, `dc zva`) and wipe calls (`memset` with a zero fill value,
-  `bzero`, `explicit_bzero`, and whatever you list in `wipe_calls`), and
-  lists each one. It reads the body once from top to bottom, forgets what it
-  knows about registers wherever control can join from elsewhere, and does
-  not follow calls. It can tell that a store writes zero. **It cannot tell
-  what the store overwrites.** A green wipe result means "these stores and
-  calls are present", and the floor is how you pin the number you expect.
+  and direct calls generally pass. The separate `forbid_vt_compare` result
+  checks named calls and tail calls, including resolved GOT and PLT targets
+  and Rust paths ending in a comparison helper name.
+- **`slice_ct_eq`** expects the two slice lengths in the second and fourth
+  argument registers, a length-mismatch guard and an empty-slice guard before
+  input loads, and one conditional back-edge spanning the first load. Calls,
+  in-loop exits and additional branches fail. This deliberately narrow
+  shape may reject vectorized, unrolled or differently arranged clean loops.
+  It cannot prove which values are public.
+- **`require_wipe`** counts reachable zero stores and calls, including
+  `rep stos` with a zero accumulator, `dc zva`, `bzero`, `explicit_bzero`
+  and zero-fill `memset`. A listed helper needs an unambiguous raw target
+  and passing wipe evidence of its own. Entries can appear in either order.
+  Mutual calls alone cannot satisfy either helper. Reachability starts at
+  function entry and follows fallthrough and resolved local jumps. A loop
+  check requires a path back to the wipe itself. Neither check proves that
+  every execution wipes every element.
+- **`min_memset_bytes`** takes the largest single proven zero fill. For
+  `memset`, `memset_explicit`, `explicit_memset` and
+  `compiler_builtins::mem::memset`, the gate needs a zero fill and a
+  constant length in the same basic block (SysV `%esi` and `%rdx`, or
+  AArch64 `w1` and `x2`). It also recognizes immediate-count `rep stos`
+  and a narrow set of counted scalar loops. It never adds separate fills
+  together. **It cannot tell what the store overwrites.** A stack wipe
+  can satisfy a floor even if a caller's buffer remains untouched.
 - A call is counted only when its target is named in the input. In a linked
   x86-64 ELF file, a call through a global offset table slot is named from
   the dynamic relocations. In a linked AArch64 file such a call (an `adrp`,
@@ -265,8 +285,8 @@ Every rule reads instructions inside the named body and nothing else.
   floor fail but cannot make it pass.
 
 The gate does not look at memory access patterns (a table lookup indexed by a
-secret passes), does not model caches or speculation, and does not check the
-functions a body calls. Code the compiler split out of a function into a
+secret passes), does not model caches or speculation, and only checks
+callees selected by the policy. Code the compiler split out of a function into a
 symbol of its own (a `.cold` part, an outlined function) is checked only if
 the policy names that symbol too. x86-64 assembly is read in AT&T syntax,
 which is what `rustc` emits by default; a file that switches to Intel syntax
@@ -317,6 +337,51 @@ unmangled boundary functions, and are all checked against the one policy in
 executables with the toolchain's `llvm-objdump`. It also emits each crate's
 assembly and runs `asm` mode on it.
 
+## Offline regression probes
+
+The standalone workspace in `fixtures/pq` has no dependencies. On x86-64
+Linux, check the optimized executable with both policies and use the size
+profile to reproduce the out-of-line array comparison.
+
+```sh
+cargo build --release --locked --offline --manifest-path fixtures/pq/Cargo.toml
+crypto-ct-gate linked --policy fixtures/pq/clean.toml fixtures/pq/target/release/pq-probes
+crypto-ct-gate linked --policy fixtures/pq/regressions.toml fixtures/pq/target/release/pq-probes
+cargo build --profile small --locked --offline --manifest-path fixtures/pq/Cargo.toml
+crypto-ct-gate linked --policy fixtures/pq/array.toml fixtures/pq/target/small/pq-probes
+```
+
+The clean policy expects exit 0. Both regression runs expect exit 1.
+Each probe is a function in the same executable. For example, the
+`pq-mlkem-div` probe exports `pq_mlkem_div`.
+
+| Probe | Passing case | Rejected case on Rust 1.100.1 |
+| --- | --- | --- |
+| `pq-mlkem-div` | Barrett quotient with modulus 3329 | Runtime modulus produces `divl %esi` |
+| `pq-mldsa-branch` | Mask with an optimization barrier | Conditional decomposition produces `jbe` |
+| `pq-keccak-wipe` | 200-byte state | 100-byte fill |
+| `hmac-partial-wipe` | 224-byte helper | 112-byte helper and its caller both fail |
+| `ct-eq-early-exit` | `ct-eq-clean` accumulates differences | A mismatch branches out of the loop |
+| Array equality | XOR accumulation | `a == b` calls `bcmp` in the size profile |
+| Floating-point division | — | `divsd` |
+
+For example, require each emitted destructor in a module to call a checked
+wipe helper inside a loop.
+
+```toml
+version = 1
+
+[[symbol]]
+drop_impls = "mycrate::buffers"
+require_wipe = true
+require_call_in_loop = "mycrate::clear"
+
+[[symbol]]
+name = "mycrate::clear"
+require_wipe = true
+min_memset_bytes = 200
+```
+
 ## The `subtle` demo
 
 `examples/subtle-demo/` is a small program that uses
@@ -326,7 +391,7 @@ three boundary functions of the program and `subtle::black_box`, the one
 function of `subtle` that keeps a symbol of its own after LTO:
 
 ```sh
-cargo build --release --manifest-path examples/subtle-demo/Cargo.toml
+cargo build --release --locked --offline --manifest-path examples/subtle-demo/Cargo.toml
 crypto-ct-gate linked --policy examples/subtle-demo/ct-gate.toml \
     examples/subtle-demo/target/release/subtle-demo
 ```
@@ -335,16 +400,18 @@ crypto-ct-gate linked --policy examples/subtle-demo/ct-gate.toml \
 checked (linked claims, 4 symbols):
   symbol demo_tags_equal
     policy: `demo_tags_equal` (policy line 5)
-    resolved: 0xf140..0xf478 (824 bytes, 241 instructions, size from the symbol table) in .text
+    resolved: 0xf220..0xf558 (824 bytes, 241 instructions, size from the symbol table) in .text
     forbid_division: ok: 0 division instructions or division-routine calls in 241 instructions
     no_branches: ok: 0 conditional branches or indirect jumps in 241 instructions
+    forbid_vt_compare: ok: 0 variable-time comparison calls or tail calls
   ...
-  symbol subtle::black_box
-    raw: _ZN6subtle9black_box17hea0a30ef842124b8E
+  symbol subtle::black_box::<u8>
+    raw: _RINvCsjUogecshZPp_6subtle9black_boxhECs8cxQvWfSBl2_11subtle_demo
     policy: `subtle::black_box` (policy line 23)
-    resolved: 0xf060..0xf06b (11 bytes, 3 instructions, size from the symbol table) in .text
+    resolved: 0xea60..0xea6b (11 bytes, 3 instructions, size from the symbol table) in .text
     forbid_division: ok: 0 division instructions or division-routine calls in 3 instructions
     no_branches: ok: 0 conditional branches or indirect jumps in 3 instructions
+    forbid_vt_compare: ok: 0 variable-time comparison calls or tail calls
 
 result: PASS: every rule held on 4 symbol(s) of the linked input. This is a linked-artifact claim only. (exit 0)
 ```
@@ -352,7 +419,7 @@ result: PASS: every rule held on 4 symbol(s) of the linked input. This is a link
 `subtle` is a dependency of the demo only, pinned by the demo's own lock
 file. `tests/subtle_demo.rs` builds it offline; if the crate was never
 downloaded on your machine, run
-`cargo fetch --manifest-path examples/subtle-demo/Cargo.toml` once.
+`cargo fetch --locked --manifest-path examples/subtle-demo/Cargo.toml` once.
 
 This shows that these four bodies, in this build, hold no division and no
 conditional branch. It is not a statement about `subtle` in general.
@@ -380,10 +447,15 @@ conditional branch. It is not a statement about `subtle` in general.
 
 ## Checks
 
+CI runs these checks with `RUSTUP_TOOLCHAIN` set to `1.96.0` and `1.100.1`.
+Install `llvm-tools`, `rustfmt` and `clippy` for each toolchain and cache
+the demo dependency as described above before running offline.
+
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --offline -- -D warnings
-cargo test --workspace --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --offline --no-deps
 sh scripts/check-zero-deps.sh
 sh scripts/leak-scan.sh
 ```

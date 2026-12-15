@@ -1,0 +1,32 @@
+version = 1
+
+[[symbol]]
+name = "ct_eq_early_exit"
+slice_ct_eq = true
+
+[[symbol]]
+name = "pq_mlkem_div"
+forbid_division = true
+
+[[symbol]]
+name = "pq_mldsa_branch"
+no_branches = true
+
+[[symbol]]
+name = "pq_keccak_short"
+require_wipe = true
+min_memset_bytes = 200
+
+[[symbol]]
+name = "hmac_partial"
+require_wipe = true
+wipe_calls = ["hmac_partial_wipe"]
+
+[[symbol]]
+name = "hmac_partial_wipe"
+require_wipe = true
+min_memset_bytes = 224
+
+[[symbol]]
+name = "float_div"
+no_float_div = true

@@ -5,7 +5,7 @@
 //! applies to the run and which functions it selects, and both hand
 //! [`crate::rules::check`] the same [`Body`] model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -44,13 +44,7 @@ impl Candidate {
     }
 
     fn matches(&self, selector: &Selector) -> bool {
-        match selector {
-            Selector::Name(name) => self.spellings.iter().any(|spelling| spelling == name),
-            Selector::Prefix(prefix) => self
-                .spellings
-                .iter()
-                .any(|spelling| spelling.starts_with(prefix.as_str())),
-        }
+        self.spellings.iter().any(|s| selector.matches(s))
     }
 
     /// The name to show: the one the selector matched, when there are
@@ -59,10 +53,7 @@ impl Candidate {
         let matched = self.raw.iter().find(|raw| {
             spellings(raw, format)
                 .iter()
-                .any(|spelling| match selector {
-                    Selector::Name(name) => spelling == name,
-                    Selector::Prefix(prefix) => spelling.starts_with(prefix.as_str()),
-                })
+                .any(|spelling| selector.matches(spelling))
         });
         matched
             .or_else(|| self.raw.first())
@@ -146,24 +137,68 @@ fn plan(policy: &Policy, candidates: &[Candidate], report: &mut Report) -> Vec<(
     pairs
 }
 
-/// Applies one policy entry to one body and files the result in `report`.
-fn apply(
-    report: &mut Report,
-    format: Format,
-    rule: &SymbolRule,
-    candidate: &Candidate,
-    body: &Body,
-) {
-    let shown = candidate.shown(format, &rule.selector);
-    let outcome = rules::check(report.arch, format, body, rule, &shown);
-    report.failures.extend(outcome.findings);
-    report.symbols.push(SymbolReport {
-        entry: entry_text(rule),
-        shown,
-        raw: candidate.raw.clone(),
-        place: body.place.clone(),
-        checks: outcome.checks,
-    });
+struct Selected<'a> {
+    rule: &'a SymbolRule,
+    candidate: &'a Candidate,
+    body: &'a Body,
+}
+
+// Start without delegated evidence. Only fully checked helpers may add
+// evidence to the next pass. A cycle of empty helpers cannot bootstrap itself.
+// Bind evidence to exact raw names, never to a shared demangled spelling.
+fn apply(report: &mut Report, format: Format, candidates: &[Candidate], selected: &[Selected<'_>]) {
+    let mut seen = BTreeSet::new();
+    let mut ambiguous = BTreeSet::new();
+    for name in candidates.iter().flat_map(|c| &c.raw) {
+        if !seen.insert(name) {
+            ambiguous.insert(name);
+        }
+    }
+    let mut verified = BTreeSet::new();
+    loop {
+        let mut next = BTreeMap::new();
+        let mut results = Vec::new();
+        for Selected {
+            rule,
+            candidate,
+            body,
+        } in selected
+        {
+            let shown = candidate.shown(format, &rule.selector);
+            let outcome =
+                rules::check_with_helpers(report.arch, format, body, rule, &shown, &verified);
+            if rule.require_wipe {
+                for name in &candidate.raw {
+                    if !ambiguous.contains(name) {
+                        *next.entry(name.as_str()).or_insert(true) &= outcome.findings.is_empty();
+                    }
+                }
+            }
+            results.push((
+                SymbolReport {
+                    entry: entry_text(rule),
+                    shown,
+                    raw: candidate.raw.clone(),
+                    place: body.place.clone(),
+                    checks: outcome.checks,
+                },
+                outcome.findings,
+            ));
+        }
+        let before = verified.len();
+        verified.extend(next.into_iter().filter_map(|(name, ok)| ok.then_some(name)));
+        if verified.len() == before
+            || !selected
+                .iter()
+                .any(|s| !s.rule.wipe_calls.is_empty() || s.rule.require_call_in_loop.is_some())
+        {
+            for (symbol, findings) in results {
+                report.symbols.push(symbol);
+                report.failures.extend(findings);
+            }
+            break;
+        }
+    }
 }
 
 fn finish(mut report: Report) -> Report {
@@ -249,6 +284,7 @@ pub fn inspect_asm(
             Candidate::new(raw, format, function.body.place.clone())
         })
         .collect();
+    let mut selected = Vec::new();
     for (rule_idx, idx) in plan(policy, &candidates, &mut report) {
         let (Some(rule), Some(candidate), Some(function)) = (
             policy.symbols.get(rule_idx),
@@ -271,8 +307,13 @@ pub fn inspect_asm(
             }
             continue;
         }
-        apply(&mut report, format, rule, candidate, &function.body);
+        selected.push(Selected {
+            rule,
+            candidate,
+            body: &function.body,
+        });
     }
+    apply(&mut report, format, &candidates, &selected);
     Ok(finish(report))
 }
 
@@ -504,13 +545,18 @@ pub fn inspect_linked_text(
         bodies.insert(*idx, body);
     }
     let mut reported_broken: Vec<usize> = Vec::new();
+    let mut selected = Vec::new();
     for (rule_idx, idx) in pairs {
         let (Some(rule), Some(candidate)) = (policy.symbols.get(rule_idx), candidates.get(idx))
         else {
             continue;
         };
         match bodies.get(&idx) {
-            Some(Ok(body)) => apply(&mut report, format, rule, candidate, body),
+            Some(Ok(body)) => selected.push(Selected {
+                rule,
+                candidate,
+                body,
+            }),
             Some(Err(problems)) if !reported_broken.contains(&idx) => {
                 reported_broken.push(idx);
                 let shown = candidate.shown(format, &rule.selector);
@@ -521,6 +567,7 @@ pub fn inspect_linked_text(
             Some(Err(_)) | None => {}
         }
     }
+    apply(&mut report, format, &candidates, &selected);
     Ok(finish(report))
 }
 
@@ -600,7 +647,7 @@ fn linked_body(
             insn.target_symbol = Some(note.clone());
         }
     }
-    let mut join_points: std::collections::BTreeSet<usize> =
+    let mut join_points: BTreeSet<usize> =
         insns.iter().filter_map(|insn| insn.target_local).collect();
     // A jump through a register can land anywhere in the body.
     if insns

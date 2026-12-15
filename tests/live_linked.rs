@@ -302,6 +302,10 @@ fn emitted_assembly_is_checked_before_lto() {
         .expect_text("consumer-leaky-div.s:");
     // Without the library crate's file its symbol is not there to check.
     asm(&[&clean])
-        .expect_exit(2)
-        .expect_text("ct_prims::wipe_limbs: not present in assembly, not checked");
+        .expect_exit(1)
+        .expect_text("RULE FAILURE: fixture_wipe_via_helper: require_wipe")
+        .expect_text("not counted: unverified wipe helper")
+        .expect_text(
+            "INSPECTION ERROR: ct_prims::wipe_limbs: not present in assembly, not checked",
+        );
 }

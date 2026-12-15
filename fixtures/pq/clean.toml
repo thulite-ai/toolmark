@@ -1,0 +1,34 @@
+version = 1
+
+[[symbol]]
+name = "array_xor"
+no_branches = true
+allow_loop_back_edges = true
+
+[[symbol]]
+name = "ct_eq_clean"
+slice_ct_eq = true
+
+[[symbol]]
+name = "pq_mlkem_barrett"
+forbid_division = true
+no_branches = true
+
+[[symbol]]
+name = "pq_mldsa_mask"
+no_branches = true
+
+[[symbol]]
+name = "pq_keccak_wipe"
+require_wipe = true
+min_memset_bytes = 200
+
+[[symbol]]
+name = "hmac_full"
+require_wipe = true
+wipe_calls = ["hmac_full_wipe"]
+
+[[symbol]]
+name = "hmac_full_wipe"
+require_wipe = true
+min_memset_bytes = 224

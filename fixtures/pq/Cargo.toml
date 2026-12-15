@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "pq-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+codegen-units = 1
+lto = "fat"
+
+# Size optimization keeps the byte-array comparison out of line.
+[profile.small]
+inherits = "release"
+opt-level = "z"
