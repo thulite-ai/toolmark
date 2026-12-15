@@ -1,4 +1,4 @@
-//! Fixture consumer for crypto-ct-gate's linked-artifact tests: `fixture_ct_select` branches on its secret bit.
+//! Fixture consumer for toolmark's linked-artifact tests: `fixture_ct_select` branches on its secret bit.
 //!
 //! The boundary symbols are `#[inline(never)]` and unmangled so they keep a
 //! symbol and a body of their own in the linked artifact. What they call in

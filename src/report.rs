@@ -139,7 +139,7 @@ impl Report {
     )]
     pub fn render(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "crypto-ct-gate {}", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(out, "toolmark {}", env!("CARGO_PKG_VERSION"));
         let _ = writeln!(out, "mode: {}", self.mode);
         let _ = writeln!(out, "claim: {}", self.claim());
         let _ = writeln!(out, "target: {} ({})", self.target, self.arch);
@@ -267,7 +267,7 @@ impl Report {
         };
         let value = Json::Obj(vec![
             field("schema_version", Json::Int(1)),
-            field("tool", Json::str("crypto-ct-gate")),
+            field("tool", Json::str("toolmark")),
             field("tool_version", Json::str(env!("CARGO_PKG_VERSION"))),
             field("mode", Json::str(self.mode.name())),
             field("claim", Json::str(self.claim())),

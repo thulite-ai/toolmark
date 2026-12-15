@@ -1,4 +1,4 @@
-//! Fixture consumer for crypto-ct-gate's linked-artifact tests: every boundary symbol is clean.
+//! Fixture consumer for toolmark's linked-artifact tests: every boundary symbol is clean.
 //!
 //! The boundary symbols are `#[inline(never)]` and unmangled so they keep a
 //! symbol and a body of their own in the linked artifact. What they call in

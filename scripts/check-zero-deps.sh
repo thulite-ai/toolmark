@@ -1,5 +1,5 @@
 #!/bin/sh
-# check-zero-deps.sh: fail unless crypto-ct-gate builds from its one crate
+# check-zero-deps.sh: fail unless toolmark builds from its one crate
 # alone, with no crates.io (or git) dependency of any kind.
 #
 #   sh scripts/check-zero-deps.sh
@@ -15,7 +15,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-want='crypto-ct-gate'
+want='toolmark'
 
 # 1. No dependency table in the manifest holds an entry.
 tables=$(awk '
@@ -57,4 +57,4 @@ if [ "$members" -ne 1 ]; then
     exit 1
 fi
 
-echo "check-zero-deps: 0 external crates (crypto-ct-gate)"
+echo "check-zero-deps: 0 external crates (toolmark)"

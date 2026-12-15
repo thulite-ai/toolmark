@@ -1,7 +1,7 @@
 //! Small assembly listings exercise the same policy, parser and report as the CLI.
 #![allow(clippy::unwrap_used, reason = "invalid test input fails the test")]
 
-use crypto_ct_gate::{inspect::inspect_asm, policy::Policy, report::Report};
+use toolmark::{inspect::inspect_asm, policy::Policy, report::Report};
 
 const X86: &str = "x86_64-unknown-linux-gnu";
 const ARM: &str = "aarch64-unknown-none";

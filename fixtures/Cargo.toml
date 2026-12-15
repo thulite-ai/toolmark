@@ -1,4 +1,4 @@
-# Consumer fixtures for crypto-ct-gate's linked-artifact tests.
+# Consumer fixtures for toolmark's linked-artifact tests.
 #
 # This is its own workspace on purpose: the root crate has no dependencies,
 # and nothing here is part of it. Every consumer links `ct-prims` across a

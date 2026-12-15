@@ -1,11 +1,11 @@
-# A small consumer of the `subtle` crate, checked by crypto-ct-gate in linked
-# mode. It is its own workspace so that crypto-ct-gate itself keeps no
+# A small consumer of the `subtle` crate, checked by toolmark in linked
+# mode. It is its own workspace so that toolmark itself keeps no
 # dependencies; `subtle` is a dependency of this demo only.
 [workspace]
 
 [package]
 name = "subtle-demo"
-description = "Demo: check a fat-LTO consumer of the subtle crate with crypto-ct-gate."
+description = "Demo: check a fat-LTO consumer of the subtle crate with toolmark."
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0 OR MIT"

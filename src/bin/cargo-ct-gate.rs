@@ -1,4 +1,4 @@
-//! `cargo ct-gate`: the same program as `crypto-ct-gate`, started by Cargo.
+//! `cargo ct-gate`: the same program as `toolmark`, started by Cargo.
 //!
 //! Cargo runs `cargo-ct-gate ct-gate <args>`, so the first argument is
 //! dropped when it is the subcommand's own name.
@@ -10,5 +10,5 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|first| first == "ct-gate") {
         args.remove(0);
     }
-    crypto_ct_gate::cli::run("cargo ct-gate", &args)
+    toolmark::cli::run("cargo ct-gate", &args)
 }

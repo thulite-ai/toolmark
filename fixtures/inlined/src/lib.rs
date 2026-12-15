@@ -1,4 +1,4 @@
-//! Fixture consumer for crypto-ct-gate's linked-artifact tests: `fixture_ct_select` is inlined and leaves no symbol.
+//! Fixture consumer for toolmark's linked-artifact tests: `fixture_ct_select` is inlined and leaves no symbol.
 //!
 //! The boundary symbols are `#[inline(never)]` and unmangled so they keep a
 //! symbol and a body of their own in the linked artifact. What they call in

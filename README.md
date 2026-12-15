@@ -1,4 +1,4 @@
-# crypto-ct-gate
+# toolmark
 
 Checks named functions for division instructions, conditional branches and
 missing wipes, in the assembly a compiler emits **and** in the final linked
@@ -9,7 +9,7 @@ Constant-time code is written in a high-level language and shipped as machine
 code, and the compiler and the linker are free to change it in between. A
 selection written with masks can come out as a branch. A division by a
 constant can become a division by a register after a refactor. A buffer wipe
-can be deleted as a dead store. `crypto-ct-gate` reads the instructions that
+can be deleted as a dead store. `toolmark` reads the instructions that
 were actually produced and fails the build when a named function breaks a
 rule.
 
@@ -48,7 +48,7 @@ targets Binsec covers today are bare-metal thumb, riscv32, and
 Binsec, an OCaml toolchain and a pinned nightly Rust. When Binsec cannot
 decide a path, `--skip-unknown` controls whether that path fails the run.
 
-`crypto-ct-gate` is a zero-dependency regression gate with two separate claims:
+`toolmark` is a zero-dependency regression gate with two separate claims:
 `asm` on the compiler's pre-LTO assembly, and `linked` on `llvm-objdump` of the
 final artifact. A gap in either inspection is exit 2, so a missing symbol, a
 decode hole or a missing disassembler is never a pass. Wipe rules include a
@@ -84,7 +84,7 @@ lists both.
 ## Quick start
 
 ```sh
-cargo install --path .            # installs crypto-ct-gate and cargo-ct-gate
+cargo install --path .            # installs toolmark and cargo-ct-gate
 rustup component add llvm-tools   # llvm-objdump, for linked mode
 ```
 
@@ -109,7 +109,7 @@ Before LTO, on the crate's own assembly:
 
 ```sh
 cargo rustc --release --lib -- -C codegen-units=1 --emit=asm=target/mycrate.s
-crypto-ct-gate asm --target x86_64-unknown-linux-gnu target/mycrate.s
+toolmark asm --target x86_64-unknown-linux-gnu target/mycrate.s
 ```
 
 After linking, on the artifact you ship (build it with your own release
@@ -117,7 +117,7 @@ profile; keep its symbol table):
 
 ```sh
 cargo build --release
-crypto-ct-gate linked target/release/myapp
+toolmark linked target/release/myapp
 ```
 
 `cargo ct-gate asm ...` and `cargo ct-gate linked ...` are the same program.
@@ -143,7 +143,7 @@ Both samples use Rust 1.100.1 and LLVM 23.1.5 on x86-64 Linux. This
 excerpt shows the regressed `leaky-div` fixture with shortened paths.
 
 ```text
-crypto-ct-gate 0.2.0
+toolmark 0.2.0
 mode: linked
 claim: linked: this run read the disassembly of the final linked artifact, after link-time optimization. It covers only the symbols that still exist there.
 target: x86_64-unknown-linux-gnu (x86_64)
@@ -439,10 +439,10 @@ profile to reproduce the out-of-line array comparison.
 
 ```sh
 cargo build --release --locked --offline --manifest-path fixtures/pq/Cargo.toml
-crypto-ct-gate linked --policy fixtures/pq/clean.toml fixtures/pq/target/release/pq-probes
-crypto-ct-gate linked --policy fixtures/pq/regressions.toml fixtures/pq/target/release/pq-probes
+toolmark linked --policy fixtures/pq/clean.toml fixtures/pq/target/release/pq-probes
+toolmark linked --policy fixtures/pq/regressions.toml fixtures/pq/target/release/pq-probes
 cargo build --profile small --locked --offline --manifest-path fixtures/pq/Cargo.toml
-crypto-ct-gate linked --policy fixtures/pq/array.toml fixtures/pq/target/small/pq-probes
+toolmark linked --policy fixtures/pq/array.toml fixtures/pq/target/small/pq-probes
 ```
 
 The clean policy expects exit 0. Both regression runs expect exit 1.
@@ -473,8 +473,8 @@ Each probe is a function in the same executable. For example, the
 | `floor_page_wipe` / `floor_page_short`: `memset` of 4096 / 2048 bytes | 4096 bytes of `arg0` | holds / 2048, fails |
 
 ```sh
-crypto-ct-gate linked --policy fixtures/pq/floors.toml fixtures/pq/target/release/pq-probes
-crypto-ct-gate linked --policy fixtures/pq/floor-regressions.toml fixtures/pq/target/release/pq-probes
+toolmark linked --policy fixtures/pq/floors.toml fixtures/pq/target/release/pq-probes
+toolmark linked --policy fixtures/pq/floor-regressions.toml fixtures/pq/target/release/pq-probes
 ```
 
 For example, require each emitted destructor in a module to call a checked
@@ -504,7 +504,7 @@ function of `subtle` that keeps a symbol of its own after LTO:
 
 ```sh
 cargo build --release --locked --offline --manifest-path examples/subtle-demo/Cargo.toml
-crypto-ct-gate linked --policy examples/subtle-demo/ct-gate.toml \
+toolmark linked --policy examples/subtle-demo/ct-gate.toml \
     examples/subtle-demo/target/release/subtle-demo
 ```
 

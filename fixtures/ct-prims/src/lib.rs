@@ -1,4 +1,4 @@
-//! Fixture library for crypto-ct-gate's tests. Not for real use.
+//! Fixture library for toolmark's tests. Not for real use.
 //!
 //! The functions at the top level are written to compile to straight-line
 //! code. The ones in [`regressed`] have the same job and a classic mistake

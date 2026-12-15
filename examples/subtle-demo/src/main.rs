@@ -7,7 +7,7 @@
 //!
 //! ```sh
 //! cargo build --release --manifest-path examples/subtle-demo/Cargo.toml
-//! crypto-ct-gate linked --policy examples/subtle-demo/ct-gate.toml \
+//! toolmark linked --policy examples/subtle-demo/ct-gate.toml \
 //!     examples/subtle-demo/target/release/subtle-demo
 //! ```
 

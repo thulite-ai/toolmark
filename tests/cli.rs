@@ -31,7 +31,7 @@ fn help_and_version_exit_zero() {
         .expect_text("INSPECTION ERROR");
     gate(&["--version"])
         .expect_exit(0)
-        .expect_text(concat!("crypto-ct-gate ", env!("CARGO_PKG_VERSION")));
+        .expect_text(concat!("toolmark ", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

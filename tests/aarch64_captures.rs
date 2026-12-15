@@ -467,10 +467,10 @@ fn emitted_assembly_three_exits() {
 
 #[test]
 fn the_library_reads_the_same_captures() {
-    use crypto_ct_gate::inspect::inspect_linked_text;
-    use crypto_ct_gate::objdump::parse_disassembly;
-    use crypto_ct_gate::policy::Policy;
-    use crypto_ct_gate::report::{Input, Verdict};
+    use toolmark::inspect::inspect_linked_text;
+    use toolmark::objdump::parse_disassembly;
+    use toolmark::policy::Policy;
+    use toolmark::report::{Input, Verdict};
 
     let policy =
         Policy::parse(&std::fs::read(repo().join("fixtures/ct-gate.toml")).unwrap()).unwrap();

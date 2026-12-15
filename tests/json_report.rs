@@ -11,11 +11,11 @@
 
 mod support;
 
-use crypto_ct_gate::model::{Arch, Mode};
-use crypto_ct_gate::report::{CALLER_SUPPLIED_PROVENANCE_NOTE, Disassembler, Input, Report};
-use crypto_ct_gate::rules::{Check, Finding};
-use crypto_ct_gate::sha256;
 use support::{gate, scratch, write};
+use toolmark::model::{Arch, Mode};
+use toolmark::report::{CALLER_SUPPLIED_PROVENANCE_NOTE, Disassembler, Input, Report};
+use toolmark::rules::{Check, Finding};
+use toolmark::sha256;
 
 const X86: &str = "x86_64-unknown-linux-gnu";
 
@@ -312,7 +312,7 @@ fn json_pass_lists_coverage_and_leaves_provenance_with_the_caller() {
 
     let root = parse_stdout(&run.stdout);
     assert_eq!(root.get("schema_version").number(), 1);
-    assert_eq!(root.get("tool").string(), "crypto-ct-gate");
+    assert_eq!(root.get("tool").string(), "toolmark");
     assert_eq!(root.get("tool_version").string(), env!("CARGO_PKG_VERSION"));
     assert_eq!(root.get("mode").string(), "asm");
     assert_eq!(root.get("claim").string(), ASM_CLAIM);
@@ -490,7 +490,7 @@ fn linked_json_names_the_disassembler_under_observed() {
         caller_supplied_provenance: None,
         policy_path: "ct-gate.toml".to_owned(),
         policy_sha256: "cd".repeat(32),
-        symbols: vec![crypto_ct_gate::report::SymbolReport {
+        symbols: vec![toolmark::report::SymbolReport {
             entry: "`select` (policy line 2)".to_owned(),
             shown: "select".to_owned(),
             raw: vec!["select".to_owned()],

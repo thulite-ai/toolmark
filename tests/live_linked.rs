@@ -96,7 +96,7 @@ fn clean_consumer_passes() {
 
     // The digest in the report is the digest of the file that was inspected.
     let artifact = fixtures().join("consumer-clean");
-    let digest = crypto_ct_gate::sha256::hex_digest(&std::fs::read(artifact).unwrap());
+    let digest = toolmark::sha256::hex_digest(&std::fs::read(artifact).unwrap());
     run.expect_text(&format!("input sha256: {digest}"));
 }
 

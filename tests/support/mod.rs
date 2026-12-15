@@ -79,14 +79,14 @@ impl Run {
     }
 }
 
-/// Runs the `crypto-ct-gate` binary of this build from the repository root.
+/// Runs the `toolmark` binary of this build from the repository root.
 pub(crate) fn gate(args: &[&str]) -> Run {
     gate_with(args, &[])
 }
 
 /// As [`gate`], with extra environment variables.
 pub(crate) fn gate_with(args: &[&str], env: &[(&str, &str)]) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_crypto-ct-gate"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_toolmark"));
     command
         .args(args)
         .current_dir(repo())
@@ -94,7 +94,7 @@ pub(crate) fn gate_with(args: &[&str], env: &[(&str, &str)]) -> Run {
     for (key, value) in env {
         command.env(key, value);
     }
-    Run::from(&command.output().expect("run crypto-ct-gate"))
+    Run::from(&command.output().expect("run toolmark"))
 }
 
 /// A `cargo` command for building a nested workspace: offline, locked, into

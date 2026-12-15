@@ -6,13 +6,13 @@ members = ["."]
 exclude = ["fixtures", "examples/subtle-demo"]
 
 [package]
-name = "crypto-ct-gate"
+name = "toolmark"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0 OR MIT"
 authors = ["Thulite Technologies"]
-repository = "https://github.com/thulite-ai/crypto-ct-gate"
+repository = "https://github.com/thulite-ai/toolmark"
 description = "Check named functions in compiler-emitted assembly and in the final linked binary for division instructions, conditional branches and missing wipes, with separate exits for pass, rule failure and inspection error."
 readme = "README.md"
 keywords = ["constant-time", "cryptography", "lto", "disassembly", "ci"]
@@ -20,7 +20,7 @@ categories = ["command-line-utilities", "cryptography", "development-tools"]
 exclude = ["/fixtures", "/examples", "/tests", "/scripts", "/.github"]
 
 [[bin]]
-name = "crypto-ct-gate"
+name = "toolmark"
 path = "src/main.rs"
 
 [[bin]]

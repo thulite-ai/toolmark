@@ -1,4 +1,4 @@
-//! The command line shared by `crypto-ct-gate` and `cargo ct-gate`.
+//! The command line shared by `toolmark` and `cargo ct-gate`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -129,7 +129,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             "-h" | "--help" => return Ok(Parsed::Print(usage(program))),
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!(
-                    "crypto-ct-gate {}\n",
+                    "toolmark {}\n",
                     env!("CARGO_PKG_VERSION")
                 )));
             }
