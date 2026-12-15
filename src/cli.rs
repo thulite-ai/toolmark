@@ -1,4 +1,4 @@
-//! The command line shared by `toolmark` and `cargo ct-gate`.
+//! The command line shared by `toolmark` and `cargo toolmark`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,8 +28,8 @@ Check named functions for division instructions, conditional branches and
 missing wipes, in compiler-emitted assembly or in the final linked artifact.
 
 USAGE:
-    {program} asm    --policy <ct-gate.toml> --target <triple> <file.s>...
-    {program} linked --policy <ct-gate.toml> [--target <triple>] [--objdump <path>] <artifact>
+    {program} asm    --policy <toolmark.toml> --target <triple> <file.s>...
+    {program} linked --policy <toolmark.toml> [--target <triple>] [--objdump <path>] <artifact>
 
 MODES:
     asm       Read .s files written by the compiler for single crates
@@ -40,12 +40,12 @@ MODES:
               about the symbols that still exist after linking.
 
 OPTIONS:
-    --policy <file>     The policy (default: ct-gate.toml)
+    --policy <file>     The policy (default: toolmark.toml)
     --target <triple>   The target the input was built for, such as
                         x86_64-unknown-linux-gnu or aarch64-apple-darwin.
                         Required for asm; linked defaults to rustc's host.
     --objdump <path>    The llvm-objdump to use for linked (default:
-                        $CT_GATE_OBJDUMP, then the active Rust toolchain's
+                        $TOOLMARK_OBJDUMP, then the active Rust toolchain's
                         llvm-tools, then PATH)
     --report <file>     Also write the report to this file
     --format <text|json>
@@ -197,7 +197,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     };
     Ok(Parsed::Run(Options {
         mode,
-        policy: policy.unwrap_or_else(|| PathBuf::from("ct-gate.toml")),
+        policy: policy.unwrap_or_else(|| PathBuf::from("toolmark.toml")),
         target,
         objdump,
         report,
@@ -335,7 +335,7 @@ mod tests {
         };
         assert_eq!(linked.mode, Mode::Linked);
         assert_eq!(linked.inputs, ["-odd-name"]);
-        assert_eq!(linked.policy.to_str(), Some("ct-gate.toml"));
+        assert_eq!(linked.policy.to_str(), Some("toolmark.toml"));
         assert!(linked.target.is_none());
         assert!(linked.report.is_some());
         assert_eq!(linked.format, OutputFormat::Text);

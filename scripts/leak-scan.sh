@@ -5,7 +5,7 @@
 # addresses other than the project's own and documentation examples.
 #
 #   sh scripts/leak-scan.sh               scan the files and commit messages
-#   CT_GATE_LEAK_EXTRA=FILE sh ...        also scan for the extended regexes in
+#   TOOLMARK_LEAK_EXTRA=FILE sh ...        also scan for the extended regexes in
 #                                         FILE, one per line: case-insensitive,
 #                                         or case-sensitive with the prefix
 #                                         "case:". Keep FILE outside the
@@ -104,14 +104,14 @@ if [ -n "$emails" ]; then
     hits=$((hits + $(printf '%s\n' "$emails" | wc -l)))
 fi
 
-if [ -n "${CT_GATE_LEAK_EXTRA:-}" ]; then
+if [ -n "${TOOLMARK_LEAK_EXTRA:-}" ]; then
     while IFS= read -r p; do
         case "$p" in
             '') ;;
             case:*) scan -E "${p#case:}" ;;
             *) scan -iE "$p" ;;
         esac
-    done < "$CT_GATE_LEAK_EXTRA"
+    done < "$TOOLMARK_LEAK_EXTRA"
 fi
 
 if [ "$hits" -ne 0 ]; then

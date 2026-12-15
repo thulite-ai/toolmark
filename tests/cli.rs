@@ -36,23 +36,23 @@ fn help_and_version_exit_zero() {
 
 #[test]
 fn cargo_subcommand_is_the_same_program() {
-    let output = Command::new(env!("CARGO_BIN_EXE_cargo-ct-gate"))
-        .args(["ct-gate", "--help"])
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-toolmark"))
+        .args(["toolmark", "--help"])
         .output()
-        .expect("run cargo-ct-gate");
+        .expect("run cargo-toolmark");
     assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("cargo ct-gate asm"));
-    let output = Command::new(env!("CARGO_BIN_EXE_cargo-ct-gate"))
-        .args(["ct-gate", "linked"])
+    assert!(String::from_utf8_lossy(&output.stdout).contains("cargo toolmark asm"));
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-toolmark"))
+        .args(["toolmark", "linked"])
         .output()
-        .expect("run cargo-ct-gate");
+        .expect("run cargo-toolmark");
     assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]
 fn asm_mode_three_exits() {
     let dir = scratch("cli-asm");
-    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let policy = write(&dir, "toolmark.toml", POLICY);
     let clean = write(&dir, "clean.s", CLEAN);
     let divides = write(&dir, "divides.s", DIVIDES);
     let empty = write(&dir, "empty.s", "\t.text\n");
@@ -88,7 +88,7 @@ fn asm_mode_three_exits() {
 #[test]
 fn a_report_file_is_written() {
     let dir = scratch("cli-report");
-    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let policy = write(&dir, "toolmark.toml", POLICY);
     let clean = write(&dir, "clean.s", CLEAN);
     let report = dir.join("report.txt");
     let run = gate(&[
@@ -110,7 +110,7 @@ fn the_digests_are_the_files_sha256() {
     let dir = scratch("cli-digest");
     let policy = write(
         &dir,
-        "ct-gate.toml",
+        "toolmark.toml",
         "version = 1\n[[symbol]]\nname = 'abc'\nno_branches = true\n",
     );
     // The whole file is the three bytes "abc", whose digest is a published test vector.
@@ -142,7 +142,7 @@ fn usage_errors_exit_two() {
 #[test]
 fn unreadable_and_malformed_inputs_exit_two() {
     let dir = scratch("cli-malformed");
-    let good = write(&dir, "ct-gate.toml", POLICY);
+    let good = write(&dir, "toolmark.toml", POLICY);
     let clean = write(&dir, "clean.s", CLEAN);
     let nowhere = dir.join("nowhere").to_str().unwrap().to_owned();
 
@@ -243,7 +243,7 @@ fn scoped_entries_and_empty_runs() {
 #[test]
 fn data_inside_a_function_is_an_inspection_error() {
     let dir = scratch("cli-data");
-    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let policy = write(&dir, "toolmark.toml", POLICY);
     let text = "\t.text\n\t.type\tselect,@function\nselect:\n\tmovq\t%rdi, %rax\n\t.byte\t0x48, 0xf7, 0xf6\n\tretq\n\t.size\tselect, .-select\n";
     let hidden = write(&dir, "hidden.s", text);
     gate(&["asm", "--policy", &policy, "--target", X86, &hidden])
@@ -254,7 +254,7 @@ fn data_inside_a_function_is_an_inspection_error() {
 #[test]
 fn intel_syntax_assembly_is_refused() {
     let dir = scratch("cli-intel");
-    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let policy = write(&dir, "toolmark.toml", POLICY);
     let text = "\t.intel_syntax noprefix\n\t.text\nselect:\n\tmov\trax, rdi\n\tret\n";
     let intel = write(&dir, "intel.s", text);
     gate(&["asm", "--policy", &policy, "--target", X86, &intel])
@@ -268,7 +268,7 @@ fn intel_syntax_assembly_is_refused() {
 fn a_missing_or_failing_disassembler_exits_two() {
     use support::script;
     let dir = scratch("cli-objdump");
-    let policy = write(&dir, "ct-gate.toml", POLICY);
+    let policy = write(&dir, "toolmark.toml", POLICY);
     let artifact = write(&dir, "artifact.bin", "not really an object file");
     let nowhere = dir.join("no-objdump").to_str().unwrap().to_owned();
 
@@ -286,10 +286,10 @@ fn a_missing_or_failing_disassembler_exits_two() {
     .expect_text("does not exist");
     gate_with(
         &["linked", "--policy", &policy, "--target", X86, &artifact],
-        &[("CT_GATE_OBJDUMP", &nowhere)],
+        &[("TOOLMARK_OBJDUMP", &nowhere)],
     )
     .expect_exit(2)
-    .expect_text("CT_GATE_OBJDUMP does not exist");
+    .expect_text("TOOLMARK_OBJDUMP does not exist");
 
     let failing = script(&dir, "failing.sh", "echo 'boom: cannot open' >&2\nexit 3");
     gate(&[

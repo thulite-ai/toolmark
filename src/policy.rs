@@ -1,4 +1,4 @@
-//! The `ct-gate.toml` policy: which symbols to check, and for what.
+//! The `toolmark.toml` policy: which symbols to check, and for what.
 //!
 //! ```toml
 //! version = 1

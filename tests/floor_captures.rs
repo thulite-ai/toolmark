@@ -36,7 +36,10 @@ fn linked(target: &str, policy: &str) -> Run {
             "tests/support/replay-objdump.sh",
             &capture(target, "syms.txt"),
         ],
-        &[("CT_GATE_REPLAY", &format!("tests/captures/floors/{target}"))],
+        &[(
+            "TOOLMARK_REPLAY",
+            &format!("tests/captures/floors/{target}"),
+        )],
     )
 }
 
@@ -148,7 +151,7 @@ fn the_released_stack_wipe_fixture() {
                     "tests/support/replay-objdump.sh",
                     &format!("tests/captures/{dir}/clean.syms.txt"),
                 ],
-                &[("CT_GATE_REPLAY", &format!("tests/captures/{dir}/clean"))],
+                &[("TOOLMARK_REPLAY", &format!("tests/captures/{dir}/clean"))],
             )
         };
         run(&stack)

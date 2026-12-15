@@ -84,11 +84,11 @@ lists both.
 ## Quick start
 
 ```sh
-cargo install --path .            # installs toolmark and cargo-ct-gate
+cargo install --path .            # installs toolmark and cargo-toolmark
 rustup component add llvm-tools   # llvm-objdump, for linked mode
 ```
 
-Write a `ct-gate.toml` next to your `Cargo.toml`:
+Write a `toolmark.toml` next to your `Cargo.toml`:
 
 ```toml
 version = 1
@@ -120,9 +120,9 @@ cargo build --release
 toolmark linked target/release/myapp
 ```
 
-`cargo ct-gate asm ...` and `cargo ct-gate linked ...` are the same program.
+`cargo toolmark asm ...` and `cargo toolmark linked ...` are the same program.
 It builds with Rust 1.96 or later.
-`--policy FILE` names a policy other than `./ct-gate.toml`, and
+`--policy FILE` names a policy other than `./toolmark.toml`, and
 `--report FILE` also writes the report to a file. `--format json` and `--json`
 write that same report as JSON with `"schema_version": 1`: the mode, the exact
 `claim` string, each input SHA-256, the policy SHA-256, the target triple, and
@@ -153,7 +153,7 @@ file format: elf64-x86-64 (1 file or archive member(s))
 target source: the host of rustc; pass --target to state it
 disassembler: .../bin/llvm-objdump (LLVM version 23.1.5-rust-1.100.1-stable)
 disassembler runs: --syms, --dynamic-reloc (read), -d -r -z
-policy: fixtures/ct-gate.toml
+policy: fixtures/toolmark.toml
 policy sha256: 63472937075e9d48a26c6d9b6cdbe4cf161b238c2df63e56c6c51890c56b8104
 
 checked (linked claims, 7 symbols):
@@ -193,7 +193,7 @@ on. A symbol that was absent and allowed to be is listed under
 `not checked`; policy entries that belong to the other mode or another
 architecture are listed under `policy entries outside this run`.
 
-## The `ct-gate.toml` policy
+## The `toolmark.toml` policy
 
 The file starts with `version = 1` and holds one `[[symbol]]` entry per
 function (or group of functions).
@@ -403,7 +403,7 @@ established some other way. It is not a proof of constant-time behaviour.
    reported as passing.
 
 The disassembler is found in this order: `--objdump PATH`, the
-`CT_GATE_OBJDUMP` environment variable, the active Rust toolchain
+`TOOLMARK_OBJDUMP` environment variable, the active Rust toolchain
 (`rustup component add llvm-tools`), then `llvm-objdump` on `PATH`. Its
 version goes into the report. Any warning it prints is an inspection error.
 
@@ -417,7 +417,7 @@ members is ambiguous.
 small constant-time functions and a deliberately regressed twin of each. Five
 consumer crates call it across the crate boundary from `#[inline(never)]`,
 unmangled boundary functions, and are all checked against the one policy in
-`fixtures/ct-gate.toml`:
+`fixtures/toolmark.toml`:
 
 | Consumer | What it does | Linked result |
 | --- | --- | --- |
@@ -504,7 +504,7 @@ function of `subtle` that keeps a symbol of its own after LTO:
 
 ```sh
 cargo build --release --locked --offline --manifest-path examples/subtle-demo/Cargo.toml
-toolmark linked --policy examples/subtle-demo/ct-gate.toml \
+toolmark linked --policy examples/subtle-demo/toolmark.toml \
     examples/subtle-demo/target/release/subtle-demo
 ```
 
@@ -582,7 +582,7 @@ sh scripts/leak-scan.sh
 `leak-scan.sh` scans the tracked files and the author, committer and message
 of every commit on every branch and tag for home directory paths, keys,
 tokens and stray email addresses; point
-`CT_GATE_LEAK_EXTRA` at a pattern file kept outside the repository to scan
+`TOOLMARK_LEAK_EXTRA` at a pattern file kept outside the repository to scan
 for names of your own.
 
 ## Licence

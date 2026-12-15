@@ -289,7 +289,7 @@ fn assert_provenance_sits_beside_observed(root: &Json, provenance: Option<&str>)
 #[test]
 fn json_pass_lists_coverage_and_leaves_provenance_with_the_caller() {
     let dir = scratch("json-pass");
-    let policy = write(&dir, "ct-gate.toml", policy_pass());
+    let policy = write(&dir, "toolmark.toml", policy_pass());
     let clean = write(&dir, "clean.s", CLEAN);
     let provenance = "rustc 1.99.1 -C opt-level=3 -C codegen-units=1";
     let report_path = dir.join("report.json");
@@ -370,7 +370,7 @@ fn json_pass_lists_coverage_and_leaves_provenance_with_the_caller() {
 #[test]
 fn json_rule_failure_exits_one_and_keeps_inspection_errors() {
     let dir = scratch("json-fail");
-    let policy = write(&dir, "ct-gate.toml", policy_fail());
+    let policy = write(&dir, "toolmark.toml", policy_fail());
     let divides = write(&dir, "divides.s", DIVIDES);
     let run = gate(&[
         "asm", "--format", "json", "--policy", &policy, "--target", X86, &divides,
@@ -413,7 +413,7 @@ fn json_rule_failure_exits_one_and_keeps_inspection_errors() {
 #[test]
 fn json_inspection_gap_exits_two() {
     let dir = scratch("json-gap");
-    let policy = write(&dir, "ct-gate.toml", policy_gap());
+    let policy = write(&dir, "toolmark.toml", policy_gap());
     let empty = write(&dir, "empty.s", "\t.text\n");
     let run = gate(&[
         "--format=json",
@@ -438,7 +438,7 @@ fn json_inspection_gap_exits_two() {
 #[test]
 fn json_escapes_provenance_and_paths() {
     let dir = scratch("json-escape");
-    let policy = write(&dir, "ct-gate.toml", policy_gap());
+    let policy = write(&dir, "toolmark.toml", policy_gap());
     let odd = write(&dir, "we\"ird\\name.s", CLEAN);
     let provenance = "say \"hi\"\\\n\t\r\u{1}";
     let run = gate(&[
@@ -488,7 +488,7 @@ fn linked_json_names_the_disassembler_under_observed() {
             ],
         }),
         caller_supplied_provenance: None,
-        policy_path: "ct-gate.toml".to_owned(),
+        policy_path: "toolmark.toml".to_owned(),
         policy_sha256: "cd".repeat(32),
         symbols: vec![toolmark::report::SymbolReport {
             entry: "`select` (policy line 2)".to_owned(),

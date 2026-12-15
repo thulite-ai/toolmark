@@ -4,9 +4,9 @@
 # scripts/regen-aarch64-captures.sh), so the gate's command line can be run
 # end to end on AArch64 input without an AArch64 toolchain.
 #
-#   CT_GATE_REPLAY=tests/captures/aarch64-elf/clean replay-objdump.sh --syms FILE
+#   TOOLMARK_REPLAY=tests/captures/aarch64-elf/clean replay-objdump.sh --syms FILE
 set -eu
-base=${CT_GATE_REPLAY:?set CT_GATE_REPLAY to a capture path without its suffix}
+base=${TOOLMARK_REPLAY:?set TOOLMARK_REPLAY to a capture path without its suffix}
 case "${1:-}" in
     --version) echo "replay of captured llvm-objdump listings, version 0" ;;
     --syms) cat "$base.syms.txt" ;;

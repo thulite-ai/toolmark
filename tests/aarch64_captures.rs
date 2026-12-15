@@ -45,7 +45,7 @@ fn linked_with(replay: &str, artifact: &str, target: &str, policy: &str) -> Run 
             "tests/support/replay-objdump.sh",
             artifact,
         ],
-        &[("CT_GATE_REPLAY", replay)],
+        &[("TOOLMARK_REPLAY", replay)],
     )
 }
 
@@ -61,7 +61,7 @@ fn linked(dir: &str, name: &str, target: &str, policy: &str) -> Run {
 #[test]
 fn clean_consumer_passes() {
     for (dir, target, format) in TARGETS {
-        let run = linked(dir, "clean", target, "fixtures/ct-gate.toml");
+        let run = linked(dir, "clean", target, "fixtures/toolmark.toml");
         run.expect_exit(0)
             .expect_text("mode: linked")
             .expect_text("claim: linked: this run read the disassembly of the final linked artifact")
@@ -87,14 +87,14 @@ fn clean_consumer_passes() {
         "aarch64-elf",
         "clean",
         TARGETS[0].1,
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_text("-> memset (memset with a zero fill value)");
     linked(
         "aarch64-macho",
         "clean",
         TARGETS[1].1,
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_text("-> bzero (bzero writes zeros)")
     // A Mach-O symbol runs to the next symbol; ELF states a size.
@@ -104,7 +104,7 @@ fn clean_consumer_passes() {
 #[test]
 fn division_fails_with_symbol_instruction_and_address() {
     for (dir, target, _) in TARGETS {
-        let run = linked(dir, "leaky-div", target, "fixtures/ct-gate.toml");
+        let run = linked(dir, "leaky-div", target, "fixtures/toolmark.toml");
         run.expect_exit(1)
             .expect_text("RULE FAILURE: fixture_reduce: forbid_division: `udiv x8, x0, x1` at 0x")
             .expect_text("RULE FAILURE: fixture_reduce: no_branches: `cbz x1, 0x")
@@ -115,14 +115,14 @@ fn division_fails_with_symbol_instruction_and_address() {
         "aarch64-elf",
         "leaky-div",
         TARGETS[0].1,
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_text("`udiv x8, x0, x1` at 0x4: integer division instruction");
     linked(
         "aarch64-macho",
         "leaky-div",
         TARGETS[1].1,
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_text("`udiv x8, x0, x1` at 0xe0: integer division instruction");
 }
@@ -130,7 +130,7 @@ fn division_fails_with_symbol_instruction_and_address() {
 #[test]
 fn secret_branch_fails() {
     for (dir, target, _) in TARGETS {
-        linked(dir, "secret-branch", target, "fixtures/ct-gate.toml")
+        linked(dir, "secret-branch", target, "fixtures/toolmark.toml")
             .expect_exit(1)
             .expect_text("RULE FAILURE: fixture_ct_select: no_branches: `tbz w3, #0x0, 0x")
             .expect_text(": conditional branch")
@@ -141,7 +141,7 @@ fn secret_branch_fails() {
 #[test]
 fn elided_wipe_fails_its_floor() {
     for (dir, target, _) in TARGETS {
-        linked(dir, "elided-wipe", target, "fixtures/ct-gate.toml")
+        linked(dir, "elided-wipe", target, "fixtures/toolmark.toml")
             .expect_exit(1)
             .expect_text("RULE FAILURE: fixture_mix_and_wipe: require_wipe:")
             .expect_text("0 zeroing stores and 0 wipe calls observed, below the floor of 4")
@@ -152,13 +152,13 @@ fn elided_wipe_fails_its_floor() {
 #[test]
 fn inlined_symbol_is_an_inspection_error_unless_allowed() {
     for (dir, target, _) in TARGETS {
-        linked(dir, "inlined", target, "fixtures/ct-gate.toml")
+        linked(dir, "inlined", target, "fixtures/toolmark.toml")
             .expect_exit(2)
             .expect_text(
                 "INSPECTION ERROR: fixture_ct_select: not present in linked artifact, not checked",
             )
             .expect_no_text("PASS");
-        linked(dir, "inlined", target, "fixtures/ct-gate.allow-inlined.toml")
+        linked(dir, "inlined", target, "fixtures/toolmark.allow-inlined.toml")
             .expect_exit(0)
             .expect_text("not checked (1):")
             .expect_text("fixture_ct_select: not present in linked artifact, not checked (inlined or removed; allow_inlined = true")
@@ -169,7 +169,7 @@ fn inlined_symbol_is_an_inspection_error_unless_allowed() {
 #[test]
 fn a_symbol_defined_twice_is_ambiguous() {
     for (dir, target, _) in TARGETS {
-        let run = linked(dir, "twice", target, "fixtures/ct-gate.toml");
+        let run = linked(dir, "twice", target, "fixtures/toolmark.toml");
         run.expect_exit(2)
             .expect_text("fixture_reduce: ambiguous, the name matches 2 different functions in the linked artifact")
             .expect_text("of clean.o")
@@ -184,7 +184,7 @@ fn all_matches_checks_each_definition() {
     let dir = scratch("captures-all-matches");
     let policy = write(
         &dir,
-        "ct-gate.toml",
+        "toolmark.toml",
         "version = 1\n[[symbol]]\nname = 'fixture_reduce'\nforbid_division = true\nall_matches = true\n",
     );
     for (capture_dir, target, _) in TARGETS {
@@ -202,7 +202,7 @@ fn prefix_entries_check_every_match() {
     let dir = scratch("captures-prefix");
     let policy = write(
         &dir,
-        "ct-gate.toml",
+        "toolmark.toml",
         "version = 1\n[[symbol]]\nprefix = 'fixture_'\nforbid_division = true\n",
     );
     for (capture_dir, target, _) in TARGETS {
@@ -247,7 +247,7 @@ fn a_gap_in_the_listing_is_an_incomplete_decode() {
             );
             kept.join("\n")
         });
-        linked_with(&replay, &artifact, target, "fixtures/ct-gate.toml")
+        linked_with(&replay, &artifact, target, "fixtures/toolmark.toml")
             .expect_exit(2)
             .expect_text("fixture_reduce: incomplete decode: nothing was disassembled between")
             .expect_no_text("PASS");
@@ -275,7 +275,7 @@ fn a_listing_that_stops_short_of_the_symbol_size_is_an_incomplete_decode() {
             lines.join("\n")
         )
     });
-    linked_with(&replay, &artifact, TARGETS[0].1, "fixtures/ct-gate.toml")
+    linked_with(&replay, &artifact, TARGETS[0].1, "fixtures/toolmark.toml")
         .expect_exit(2)
         .expect_text("fixture_reduce: incomplete decode: the instructions end at 0x")
         .expect_text("(size from the symbol table)")
@@ -296,7 +296,7 @@ fn a_section_listed_twice_makes_the_range_ambiguous() {
             .map_or(section, |(body, _)| body);
         format!("{text}\nDisassembly of section .text.fixture_reduce:{body}\n")
     });
-    linked_with(&replay, &artifact, TARGETS[0].1, "fixtures/ct-gate.toml")
+    linked_with(&replay, &artifact, TARGETS[0].1, "fixtures/toolmark.toml")
         .expect_exit(2)
         .expect_text("fixture_reduce: ambiguous symbol range: section .text.fixture_reduce is listed 2 times")
         .expect_no_text("PASS");
@@ -309,7 +309,7 @@ fn undecoded_bytes_are_an_incomplete_decode() {
         let (replay, artifact) = edited(&dir, &format!("{capture_dir}/leaky-div"), |text| {
             text.replace("\tudiv\tx8, x0, x1", "\t<unknown>")
         });
-        linked_with(&replay, &artifact, target, "fixtures/ct-gate.toml")
+        linked_with(&replay, &artifact, target, "fixtures/toolmark.toml")
             .expect_exit(2)
             .expect_text("fixture_reduce: 4 byte(s) at 0x")
             .expect_text("are not decoded as an instruction")
@@ -327,7 +327,7 @@ fn a_truncated_listing_is_an_unmapped_or_incomplete_range() {
             let lines: Vec<&str> = text.lines().collect();
             lines[..lines.len() / 2].join("\n")
         });
-        linked_with(&replay, &artifact, target, "fixtures/ct-gate.toml")
+        linked_with(&replay, &artifact, target, "fixtures/toolmark.toml")
             .expect_exit(2)
             .expect_text("unmapped symbol range: the disassembly has no instructions at")
             .expect_no_text("PASS");
@@ -344,8 +344,8 @@ fn an_artifact_without_function_symbols_is_never_a_pass() {
         let replay = dir.join("stripped").to_str().unwrap().to_owned();
         // Even a policy that allows every symbol to be absent does not pass.
         for policy in [
-            "fixtures/ct-gate.toml",
-            "fixtures/ct-gate.allow-inlined.toml",
+            "fixtures/toolmark.toml",
+            "fixtures/toolmark.allow-inlined.toml",
         ] {
             linked_with(&replay, &artifact, target, policy)
                 .expect_exit(2)
@@ -357,14 +357,14 @@ fn an_artifact_without_function_symbols_is_never_a_pass() {
 
 #[test]
 fn the_target_must_match_the_artifact() {
-    linked("aarch64-elf", "clean", "x86_64-unknown-linux-gnu", "fixtures/ct-gate.toml")
+    linked("aarch64-elf", "clean", "x86_64-unknown-linux-gnu", "fixtures/toolmark.toml")
         .expect_exit(2)
         .expect_text("the artifact is elf64-littleaarch64 but the target `x86_64-unknown-linux-gnu` names ELF x86_64");
     linked(
         "aarch64-elf",
         "clean",
         "aarch64-apple-darwin",
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_exit(2)
     .expect_text("names Mach-O aarch64");
@@ -372,7 +372,7 @@ fn the_target_must_match_the_artifact() {
         "aarch64-macho",
         "clean",
         "aarch64-unknown-linux-gnu",
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
     )
     .expect_exit(2)
     .expect_text("the artifact is mach-o arm64");
@@ -383,7 +383,7 @@ fn barrier_floors_cannot_be_checked_after_linking() {
     let dir = scratch("captures-barriers");
     let policy = write(
         &dir,
-        "ct-gate.toml",
+        "toolmark.toml",
         "version = 1\n[[symbol]]\nname = 'fixture_mix_and_wipe'\nrequire_wipe = true\nmin_barriers = 1\n",
     );
     linked("aarch64-elf", "clean", TARGETS[0].1, &policy)
@@ -404,18 +404,25 @@ fn asm(dir: &str, names: &[&str], target: &str, policy: &str) -> Run {
 #[test]
 fn emitted_assembly_three_exits() {
     for (dir, target, _) in TARGETS {
-        asm(dir, &["clean", "ct-prims"], target, "fixtures/ct-gate.toml")
-            .expect_exit(0)
-            .expect_text("mode: asm")
-            .expect_text("claim: pre-LTO")
-            .expect_text("checked (asm claims, 7 symbols):")
-            .expect_text("symbol ct_prims::wipe_limbs")
-            .expect_text("PASS: every rule held on 7 symbol(s) of the asm input. This is a pre-LTO claim only.");
+        asm(
+            dir,
+            &["clean", "ct-prims"],
+            target,
+            "fixtures/toolmark.toml",
+        )
+        .expect_exit(0)
+        .expect_text("mode: asm")
+        .expect_text("claim: pre-LTO")
+        .expect_text("checked (asm claims, 7 symbols):")
+        .expect_text("symbol ct_prims::wipe_limbs")
+        .expect_text(
+            "PASS: every rule held on 7 symbol(s) of the asm input. This is a pre-LTO claim only.",
+        );
         asm(
             dir,
             &["leaky-div", "ct-prims"],
             target,
-            "fixtures/ct-gate.toml",
+            "fixtures/toolmark.toml",
         )
         .expect_exit(1)
         .expect_text(
@@ -426,7 +433,7 @@ fn emitted_assembly_three_exits() {
             dir,
             &["secret-branch", "ct-prims"],
             target,
-            "fixtures/ct-gate.toml",
+            "fixtures/toolmark.toml",
         )
         .expect_exit(1)
         .expect_text("RULE FAILURE: fixture_ct_select: no_branches: `tbz w3, #0, ");
@@ -434,12 +441,12 @@ fn emitted_assembly_three_exits() {
             dir,
             &["elided-wipe", "ct-prims"],
             target,
-            "fixtures/ct-gate.toml",
+            "fixtures/toolmark.toml",
         )
         .expect_exit(1)
         .expect_text("fixture_mix_and_wipe: require_wipe:");
         // The library crate's assembly was left out: its symbol is not there.
-        asm(dir, &["clean"], target, "fixtures/ct-gate.toml")
+        asm(dir, &["clean"], target, "fixtures/toolmark.toml")
             .expect_exit(1)
             .expect_text("RULE FAILURE: fixture_wipe_via_helper: require_wipe")
             .expect_text("not counted: unverified wipe helper")
@@ -450,7 +457,7 @@ fn emitted_assembly_three_exits() {
             dir,
             &["inlined", "ct-prims"],
             target,
-            "fixtures/ct-gate.toml",
+            "fixtures/toolmark.toml",
         )
         .expect_exit(2)
         .expect_text("fixture_ct_select: not present in assembly, not checked");
@@ -458,7 +465,7 @@ fn emitted_assembly_three_exits() {
             dir,
             &["inlined", "ct-prims"],
             target,
-            "fixtures/ct-gate.allow-inlined.toml",
+            "fixtures/toolmark.allow-inlined.toml",
         )
         .expect_exit(0)
         .expect_text("not checked (1):");
@@ -473,7 +480,7 @@ fn the_library_reads_the_same_captures() {
     use toolmark::report::{Input, Verdict};
 
     let policy =
-        Policy::parse(&std::fs::read(repo().join("fixtures/ct-gate.toml")).unwrap()).unwrap();
+        Policy::parse(&std::fs::read(repo().join("fixtures/toolmark.toml")).unwrap()).unwrap();
     for (dir, target, _) in TARGETS {
         for (name, verdict) in [
             ("clean", Verdict::Pass),
@@ -486,7 +493,7 @@ fn the_library_reads_the_same_captures() {
             let disasm = read("disasm.txt");
             let report = inspect_linked_text(
                 &policy,
-                "fixtures/ct-gate.toml",
+                "fixtures/toolmark.toml",
                 target,
                 Input {
                     path: format!("{name}.o"),

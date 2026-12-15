@@ -482,7 +482,7 @@ pub fn parse_disassembly(
     Ok(sweep.dumps)
 }
 
-/// Finds `llvm-objdump`: the path given, else the `CT_GATE_OBJDUMP`
+/// Finds `llvm-objdump`: the path given, else the `TOOLMARK_OBJDUMP`
 /// environment variable, else the one in the active Rust toolchain
 /// (`rustup component add llvm-tools`), else `llvm-objdump` on `PATH`.
 ///
@@ -499,13 +499,13 @@ pub fn find(explicit: Option<&Path>) -> Result<PathBuf, String> {
             ))
         };
     }
-    if let Some(path) = std::env::var_os("CT_GATE_OBJDUMP").filter(|value| !value.is_empty()) {
+    if let Some(path) = std::env::var_os("TOOLMARK_OBJDUMP").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(path);
         return if path.is_file() {
             Ok(path)
         } else {
             Err(format!(
-                "the disassembler named by CT_GATE_OBJDUMP does not exist: {}",
+                "the disassembler named by TOOLMARK_OBJDUMP does not exist: {}",
                 path.display()
             ))
         };
@@ -536,7 +536,7 @@ pub fn find(explicit: Option<&Path>) -> Result<PathBuf, String> {
         return Ok(PathBuf::from("llvm-objdump"));
     }
     Err(
-        "no llvm-objdump found: none given with --objdump or CT_GATE_OBJDUMP, none in the active Rust toolchain (install it with `rustup component add llvm-tools`), and none on PATH"
+        "no llvm-objdump found: none given with --objdump or TOOLMARK_OBJDUMP, none in the active Rust toolchain (install it with `rustup component add llvm-tools`), and none on PATH"
             .to_owned(),
     )
 }

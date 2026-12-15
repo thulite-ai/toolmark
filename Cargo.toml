@@ -24,8 +24,8 @@ name = "toolmark"
 path = "src/main.rs"
 
 [[bin]]
-name = "cargo-ct-gate"
-path = "src/bin/cargo-ct-gate.rs"
+name = "cargo-toolmark"
+path = "src/bin/cargo-toolmark.rs"
 
 # Warnings are errors in CI (`cargo clippy -- -D warnings`). Silence a lint with
 # a narrowly scoped `#[allow(..., reason = "...")]`, never by loosening this.

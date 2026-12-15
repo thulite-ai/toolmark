@@ -90,7 +90,7 @@ pub(crate) fn gate_with(args: &[&str], env: &[(&str, &str)]) -> Run {
     command
         .args(args)
         .current_dir(repo())
-        .env_remove("CT_GATE_OBJDUMP");
+        .env_remove("TOOLMARK_OBJDUMP");
     for (key, value) in env {
         command.env(key, value);
     }

@@ -40,7 +40,7 @@ fn subtle_consumer_passes_in_linked_mode() {
     let run = gate(&[
         "linked",
         "--policy",
-        "examples/subtle-demo/ct-gate.toml",
+        "examples/subtle-demo/toolmark.toml",
         artifact.to_str().unwrap(),
     ]);
     run.expect_exit(0)

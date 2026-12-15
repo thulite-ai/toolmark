@@ -70,7 +70,7 @@ fn the_fixtures_are_built_with_fat_lto() {
 
 #[test]
 fn clean_consumer_passes() {
-    let run = linked("clean", "fixtures/ct-gate.toml");
+    let run = linked("clean", "fixtures/toolmark.toml");
     run.expect_exit(0)
         .expect_text("mode: linked")
         .expect_text("claim: linked: this run read the disassembly of the final linked artifact")
@@ -106,7 +106,7 @@ fn stating_the_target_gives_the_same_result() {
     gate(&[
         "linked",
         "--policy",
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
         "--target",
         "x86_64-unknown-linux-gnu",
         artifact.to_str().unwrap(),
@@ -117,7 +117,7 @@ fn stating_the_target_gives_the_same_result() {
     gate(&[
         "linked",
         "--policy",
-        "fixtures/ct-gate.toml",
+        "fixtures/toolmark.toml",
         "--target",
         "aarch64-unknown-linux-gnu",
         artifact.to_str().unwrap(),
@@ -128,7 +128,7 @@ fn stating_the_target_gives_the_same_result() {
 
 #[test]
 fn leaky_division_is_a_rule_failure() {
-    let run = linked("leaky-div", "fixtures/ct-gate.toml");
+    let run = linked("leaky-div", "fixtures/toolmark.toml");
     run.expect_exit(1)
         .expect_text("RULE FAILURE: fixture_reduce: forbid_division: `div")
         .expect_text(": integer division instruction")
@@ -155,7 +155,7 @@ fn leaky_division_is_a_rule_failure() {
 
 #[test]
 fn secret_dependent_branch_is_a_rule_failure() {
-    let run = linked("secret-branch", "fixtures/ct-gate.toml");
+    let run = linked("secret-branch", "fixtures/toolmark.toml");
     run.expect_exit(1)
         .expect_text("RULE FAILURE: fixture_ct_select: no_branches: `j")
         .expect_text(": conditional branch")
@@ -170,7 +170,7 @@ fn secret_dependent_branch_is_a_rule_failure() {
 
 #[test]
 fn elided_wipe_is_a_rule_failure() {
-    linked("elided-wipe", "fixtures/ct-gate.toml")
+    linked("elided-wipe", "fixtures/toolmark.toml")
         .expect_exit(1)
         .expect_text("RULE FAILURE: fixture_mix_and_wipe: require_wipe:")
         .expect_text(" at 0x")
@@ -180,14 +180,14 @@ fn elided_wipe_is_a_rule_failure() {
 
 #[test]
 fn inlined_symbol_is_an_inspection_error_unless_allowed() {
-    linked("inlined", "fixtures/ct-gate.toml")
+    linked("inlined", "fixtures/toolmark.toml")
         .expect_exit(2)
         .expect_text(
             "INSPECTION ERROR: fixture_ct_select: not present in linked artifact, not checked",
         )
         .expect_text("(exit 2)")
         .expect_no_text("PASS");
-    linked("inlined", "fixtures/ct-gate.allow-inlined.toml")
+    linked("inlined", "fixtures/toolmark.allow-inlined.toml")
         .expect_exit(0)
         .expect_text("not checked (1):")
         .expect_text("fixture_ct_select: not present in linked artifact, not checked (inlined or removed; allow_inlined = true")
@@ -199,7 +199,7 @@ fn prefix_entries_cover_every_boundary_symbol() {
     let dir = scratch("live-prefix");
     let policy = write(
         &dir,
-        "ct-gate.toml",
+        "toolmark.toml",
         "version = 1\n[[symbol]]\nprefix = 'fixture_'\nforbid_division = true\n",
     );
     linked("clean", &policy)
@@ -235,8 +235,8 @@ fn a_stripped_executable_is_never_a_pass() {
         .unwrap();
     assert!(status.success());
     for policy in [
-        "fixtures/ct-gate.toml",
-        "fixtures/ct-gate.allow-inlined.toml",
+        "fixtures/toolmark.toml",
+        "fixtures/toolmark.allow-inlined.toml",
     ] {
         gate(&["linked", "--policy", policy, stripped.to_str().unwrap()])
             .expect_exit(2)
@@ -281,7 +281,7 @@ fn emitted_assembly_is_checked_before_lto() {
         let mut args = vec![
             "asm",
             "--policy",
-            "fixtures/ct-gate.toml",
+            "fixtures/toolmark.toml",
             "--target",
             "x86_64-unknown-linux-gnu",
         ];
