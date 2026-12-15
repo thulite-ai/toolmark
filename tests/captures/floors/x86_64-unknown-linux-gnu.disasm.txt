@@ -1,0 +1,266 @@
+
+x86_64-unknown-linux-gnu.o:	file format elf64-x86-64
+
+Disassembly of section .text.unlikely._RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes>:
+       0: 48 83 ec 18                  	subq	$0x18, %rsp
+       4: 4c 89 c8                     	movq	%r9, %rax
+       7: 4d 89 c2                     	movq	%r8, %r10
+       a: 49 89 c9                     	movq	%rcx, %r9
+       d: 4c 8d 44 24 08               	leaq	0x8(%rsp), %r8
+      12: 49 89 30                     	movq	%rsi, (%r8)
+      15: 48 8d 4c 24 10               	leaq	0x10(%rsp), %rcx
+      1a: 48 89 11                     	movq	%rdx, (%rcx)
+      1d: 48 8d 15 00 00 00 00         	leaq	(%rip), %rdx            # 0x24 <_RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes+0x24>
+		0000000000000020:  R_X86_64_PC32	.data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.1-0x4
+      24: 4c 89 c6                     	movq	%r8, %rsi
+      27: 49 89 d0                     	movq	%rdx, %r8
+      2a: 50                           	pushq	%rax
+      2b: 41 52                        	pushq	%r10
+      2d: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x33 <_RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes+0x33>
+		000000000000002f:  R_X86_64_GOTPCREL	_RNvNtCsiNekjdl96nZ_4core9panicking19assert_failed_inner-0x4
+
+Disassembly of section .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run:
+
+0000000000000000 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run>:
+       0: 55                           	pushq	%rbp
+       1: 41 57                        	pushq	%r15
+       3: 41 56                        	pushq	%r14
+       5: 53                           	pushq	%rbx
+       6: 48 81 ec 00 10 00 00         	subq	$0x1000, %rsp           # imm = 0x1000
+       d: 48 c7 04 24 00 00 00 00      	movq	$0x0, (%rsp)
+      15: 48 83 ec 58                  	subq	$0x58, %rsp
+      19: 89 fd                        	movl	%edi, %ebp
+      1b: 0f 28 05 00 00 00 00         	movaps	(%rip), %xmm0           # 0x22 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x22>
+		000000000000001e:  R_X86_64_PC32	.LCPI1_0-0x4
+      22: 0f 29 44 24 40               	movaps	%xmm0, 0x40(%rsp)
+      27: 0f 29 44 24 30               	movaps	%xmm0, 0x30(%rsp)
+      2c: 48 8d 5c 24 30               	leaq	0x30(%rsp), %rbx
+      31: 66 0f 6f 05 00 00 00 00      	movdqa	(%rip), %xmm0           # 0x39 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x39>
+		0000000000000035:  R_X86_64_PC32	.LCPI1_1-0x4
+      39: 66 0f 7f 44 24 20            	movdqa	%xmm0, 0x20(%rsp)
+      3f: 66 0f 7f 44 24 10            	movdqa	%xmm0, 0x10(%rsp)
+      45: 4c 8d 74 24 10               	leaq	0x10(%rsp), %r14
+      4a: 48 89 df                     	movq	%rbx, %rdi
+      4d: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x53 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x53>
+		000000000000004f:  R_X86_64_GOTPCREL	floor_arg_wipe-0x4
+      53: 48 89 df                     	movq	%rbx, %rdi
+      56: 4c 89 f6                     	movq	%r14, %rsi
+      59: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x5f <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x5f>
+		000000000000005b:  R_X86_64_GOTPCREL	floor_second_arg_wipe-0x4
+      5f: 48 89 df                     	movq	%rbx, %rdi
+      62: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x68 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x68>
+		0000000000000064:  R_X86_64_GOTPCREL	floor_stack_wipe-0x4
+      68: 48 89 44 24 58               	movq	%rax, 0x58(%rsp)
+      6d: 4c 8d 7c 24 58               	leaq	0x58(%rsp), %r15
+      72: 48 89 df                     	movq	%rbx, %rdi
+      75: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x7b <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x7b>
+		0000000000000077:  R_X86_64_GOTPCREL	floor_overlap_wipe-0x4
+      7b: 48 89 df                     	movq	%rbx, %rdi
+      7e: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x84 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x84>
+		0000000000000080:  R_X86_64_GOTPCREL	floor_overwrite_wipe-0x4
+      84: ba 00 10 00 00               	movl	$0x1000, %edx           # imm = 0x1000
+      89: 4c 89 ff                     	movq	%r15, %rdi
+      8c: be 01 00 00 00               	movl	$0x1, %esi
+      91: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x97 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x97>
+		0000000000000093:  R_X86_64_GOTPCREL	memset-0x4
+      97: 4c 89 ff                     	movq	%r15, %rdi
+      9a: ff 15 00 00 00 00            	callq	*(%rip)                 # 0xa0 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xa0>
+		000000000000009c:  R_X86_64_GOTPCREL	floor_page_wipe-0x4
+      a0: 4c 89 ff                     	movq	%r15, %rdi
+      a3: ff 15 00 00 00 00            	callq	*(%rip)                 # 0xa9 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xa9>
+		00000000000000a5:  R_X86_64_GOTPCREL	floor_page_short-0x4
+      a9: 4c 89 3c 24                  	movq	%r15, (%rsp)
+      ad: 48 89 e0                     	movq	%rsp, %rax
+      b0: 85 ed                        	testl	%ebp, %ebp
+      b2: 74 3b                        	je	0xef <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xef>
+      b4: 0f 28 05 00 00 00 00         	movaps	(%rip), %xmm0           # 0xbb <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xbb>
+		00000000000000b7:  R_X86_64_PC32	.LCPI1_2-0x4
+      bb: 0f 29 44 24 20               	movaps	%xmm0, 0x20(%rsp)
+      c0: 0f 29 44 24 10               	movaps	%xmm0, 0x10(%rsp)
+      c5: 4c 89 34 24                  	movq	%r14, (%rsp)
+      c9: 48 8b 3c 24                  	movq	(%rsp), %rdi
+      cd: ff 15 00 00 00 00            	callq	*(%rip)                 # 0xd3 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xd3>
+		00000000000000cf:  R_X86_64_GOTPCREL	floor_repointed_stack-0x4
+      d3: 66 0f 6f 44 24 10            	movdqa	0x10(%rsp), %xmm0
+      d9: 66 0f eb 44 24 20            	por	0x20(%rsp), %xmm0
+      df: 66 0f ef c9                  	pxor	%xmm1, %xmm1
+      e3: 66 0f 76 c8                  	pcmpeqd	%xmm0, %xmm1
+      e7: 0f 50 c1                     	movmskps	%xmm1, %eax
+      ea: 83 f0 0f                     	xorl	$0xf, %eax
+      ed: 75 1a                        	jne	0x109 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x109>
+      ef: 48 89 1c 24                  	movq	%rbx, (%rsp)
+      f3: 4c 89 74 24 08               	movq	%r14, 0x8(%rsp)
+      f8: 48 89 e0                     	movq	%rsp, %rax
+      fb: 48 81 c4 58 10 00 00         	addq	$0x1058, %rsp           # imm = 0x1058
+     102: 5b                           	popq	%rbx
+     103: 41 5e                        	popq	%r14
+     105: 41 5f                        	popq	%r15
+     107: 5d                           	popq	%rbp
+     108: c3                           	retq
+     109: 48 8d 15 00 00 00 00         	leaq	(%rip), %rdx            # 0x110 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x110>
+		000000000000010c:  R_X86_64_PC32	.Lanon.b0d7a8fc5131431c45a648941a38392d.2-0x4
+     110: 4c 8d 0d 00 00 00 00         	leaq	(%rip), %r9             # 0x117 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x117>
+		0000000000000113:  R_X86_64_PC32	.data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.4-0x4
+     117: 48 8d 74 24 10               	leaq	0x10(%rsp), %rsi
+     11c: 31 ff                        	xorl	%edi, %edi
+     11e: 31 c9                        	xorl	%ecx, %ecx
+     120: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x126 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x126>
+		0000000000000122:  R_X86_64_GOTPCREL	_RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes-0x4
+
+Disassembly of section .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes>:
+       0: 41 57                        	pushq	%r15
+       2: 41 56                        	pushq	%r14
+       4: 41 55                        	pushq	%r13
+       6: 41 54                        	pushq	%r12
+       8: 53                           	pushq	%rbx
+       9: 48 83 ec 20                  	subq	$0x20, %rsp
+       d: 4c 8b 27                     	movq	(%rdi), %r12
+      10: 48 8d 5c 24 10               	leaq	0x10(%rsp), %rbx
+      15: 48 89 df                     	movq	%rbx, %rdi
+      18: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x1e <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x1e>
+		000000000000001a:  R_X86_64_GOTPCREL	_RNvMsa_NtCsiNekjdl96nZ_4core3fmtNtB5_9Formatter10debug_list-0x4
+      1e: 4c 89 64 24 08               	movq	%r12, 0x8(%rsp)
+      23: 4c 8d 35 00 00 00 00         	leaq	(%rip), %r14            # 0x2a <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x2a>
+		0000000000000026:  R_X86_64_PC32	.data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.0-0x4
+      2a: 4c 8b 2d 00 00 00 00         	movq	(%rip), %r13            # 0x31 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x31>
+		000000000000002d:  R_X86_64_GOTPCREL	_RNvMs6_NtNtCsiNekjdl96nZ_4core3fmt8buildersNtB5_9DebugList5entry-0x4
+      31: 4c 8d 7c 24 08               	leaq	0x8(%rsp), %r15
+      36: 48 89 df                     	movq	%rbx, %rdi
+      39: 4c 89 fe                     	movq	%r15, %rsi
+      3c: 4c 89 f2                     	movq	%r14, %rdx
+      3f: 41 ff d5                     	callq	*%r13
+      42: 49 8d 44 24 08               	leaq	0x8(%r12), %rax
+      47: 48 89 44 24 08               	movq	%rax, 0x8(%rsp)
+      4c: 48 89 df                     	movq	%rbx, %rdi
+      4f: 4c 89 fe                     	movq	%r15, %rsi
+      52: 4c 89 f2                     	movq	%r14, %rdx
+      55: 41 ff d5                     	callq	*%r13
+      58: 49 8d 44 24 10               	leaq	0x10(%r12), %rax
+      5d: 48 89 44 24 08               	movq	%rax, 0x8(%rsp)
+      62: 48 89 df                     	movq	%rbx, %rdi
+      65: 4c 89 fe                     	movq	%r15, %rsi
+      68: 4c 89 f2                     	movq	%r14, %rdx
+      6b: 41 ff d5                     	callq	*%r13
+      6e: 49 83 c4 18                  	addq	$0x18, %r12
+      72: 4c 89 64 24 08               	movq	%r12, 0x8(%rsp)
+      77: 48 89 df                     	movq	%rbx, %rdi
+      7a: 4c 89 fe                     	movq	%r15, %rsi
+      7d: 4c 89 f2                     	movq	%r14, %rdx
+      80: 41 ff d5                     	callq	*%r13
+      83: 48 89 df                     	movq	%rbx, %rdi
+      86: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x8c <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x8c>
+		0000000000000088:  R_X86_64_GOTPCREL	_RNvMs6_NtNtCsiNekjdl96nZ_4core3fmt8buildersNtB5_9DebugList6finish-0x4
+      8c: 48 83 c4 20                  	addq	$0x20, %rsp
+      90: 5b                           	popq	%rbx
+      91: 41 5c                        	popq	%r12
+      93: 41 5d                        	popq	%r13
+      95: 41 5e                        	popq	%r14
+      97: 41 5f                        	popq	%r15
+      99: c3                           	retq
+
+Disassembly of section .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes>:
+       0: 48 8b 3f                     	movq	(%rdi), %rdi
+       3: 8b 46 10                     	movl	0x10(%rsi), %eax
+       6: a9 00 00 00 02               	testl	$0x2000000, %eax        # imm = 0x2000000
+       b: 75 0d                        	jne	0x1a <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x1a>
+       d: a9 00 00 00 04               	testl	$0x4000000, %eax        # imm = 0x4000000
+      12: 75 0c                        	jne	0x20 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x20>
+      14: ff 25 00 00 00 00            	jmpq	*(%rip)                 # 0x1a <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x1a>
+		0000000000000016:  R_X86_64_GOTPCREL	_RNvXsd_NtNtNtCsiNekjdl96nZ_4core3fmt3num3impyNtB9_7Display3fmt-0x4
+      1a: ff 25 00 00 00 00            	jmpq	*(%rip)                 # 0x20 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x20>
+		000000000000001c:  R_X86_64_GOTPCREL	_RNvXsC_NtNtCsiNekjdl96nZ_4core3fmt3numyNtB7_8LowerHex3fmt-0x4
+      20: ff 25 00 00 00 00            	jmpq	*(%rip)                 # 0x26 <_RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x26>
+		0000000000000022:  R_X86_64_GOTPCREL	_RNvXsE_NtNtCsiNekjdl96nZ_4core3fmt3numyNtB7_8UpperHex3fmt-0x4
+
+Disassembly of section .text.floor_arg_wipe:
+
+0000000000000000 <floor_arg_wipe>:
+       0: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+       7: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+       f: 48 c7 47 10 00 00 00 00      	movq	$0x0, 0x10(%rdi)
+      17: 48 c7 47 18 00 00 00 00      	movq	$0x0, 0x18(%rdi)
+      1f: c3                           	retq
+
+Disassembly of section .text.floor_overlap_wipe:
+
+0000000000000000 <floor_overlap_wipe>:
+       0: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+       7: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+       f: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+      16: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+      1e: c3                           	retq
+
+Disassembly of section .text.floor_overwrite_wipe:
+
+0000000000000000 <floor_overwrite_wipe>:
+       0: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+       7: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+       f: 48 c7 47 10 00 00 00 00      	movq	$0x0, 0x10(%rdi)
+      17: 48 c7 47 18 00 00 00 00      	movq	$0x0, 0x18(%rdi)
+      1f: 48 b8 5a 5a 5a 5a 5a 5a 5a 5a	movabsq	$0x5a5a5a5a5a5a5a5a, %rax # imm = 0x5A5A5A5A5A5A5A5A
+      29: 48 89 07                     	movq	%rax, (%rdi)
+      2c: c3                           	retq
+
+Disassembly of section .text.floor_page_short:
+
+0000000000000000 <floor_page_short>:
+       0: ba 00 08 00 00               	movl	$0x800, %edx            # imm = 0x800
+       5: 31 f6                        	xorl	%esi, %esi
+       7: ff 25 00 00 00 00            	jmpq	*(%rip)                 # 0xd <floor_page_short+0xd>
+		0000000000000009:  R_X86_64_GOTPCREL	memset-0x4
+
+Disassembly of section .text.floor_page_wipe:
+
+0000000000000000 <floor_page_wipe>:
+       0: ba 00 10 00 00               	movl	$0x1000, %edx           # imm = 0x1000
+       5: 31 f6                        	xorl	%esi, %esi
+       7: ff 25 00 00 00 00            	jmpq	*(%rip)                 # 0xd <floor_page_wipe+0xd>
+		0000000000000009:  R_X86_64_GOTPCREL	memset-0x4
+
+Disassembly of section .text.floor_repointed_stack:
+
+0000000000000000 <floor_repointed_stack>:
+       0: 50                           	pushq	%rax
+       1: 48 83 c7 20                  	addq	$0x20, %rdi
+       5: 48 89 e0                     	movq	%rsp, %rax
+       8: 48 89 fc                     	movq	%rdi, %rsp
+       b: 6a 00                        	pushq	$0x0
+       d: 6a 00                        	pushq	$0x0
+       f: 6a 00                        	pushq	$0x0
+      11: 6a 00                        	pushq	$0x0
+      13: 48 89 c4                     	movq	%rax, %rsp
+      16: 58                           	popq	%rax
+      17: c3                           	retq
+
+Disassembly of section .text.floor_second_arg_wipe:
+
+0000000000000000 <floor_second_arg_wipe>:
+       0: 48 c7 44 24 f8 01 00 00 00   	movq	$0x1, -0x8(%rsp)
+       9: 48 8d 44 24 f8               	leaq	-0x8(%rsp), %rax
+       e: 48 8b 44 24 f8               	movq	-0x8(%rsp), %rax
+      13: 48 89 07                     	movq	%rax, (%rdi)
+      16: 48 c7 06 00 00 00 00         	movq	$0x0, (%rsi)
+      1d: 48 c7 46 08 00 00 00 00      	movq	$0x0, 0x8(%rsi)
+      25: 48 c7 46 10 00 00 00 00      	movq	$0x0, 0x10(%rsi)
+      2d: 48 c7 46 18 00 00 00 00      	movq	$0x0, 0x18(%rsi)
+      35: c3                           	retq
+
+Disassembly of section .text.floor_stack_wipe:
+
+0000000000000000 <floor_stack_wipe>:
+       0: 66 0f 6f 07                  	movdqa	(%rdi), %xmm0
+       4: 66 0f d4 47 10               	paddq	0x10(%rdi), %xmm0
+       9: 48 c7 44 24 e8 00 00 00 00   	movq	$0x0, -0x18(%rsp)
+      12: 48 c7 44 24 f8 00 00 00 00   	movq	$0x0, -0x8(%rsp)
+      1b: 48 c7 44 24 d8 00 00 00 00   	movq	$0x0, -0x28(%rsp)
+      24: 48 c7 44 24 f0 00 00 00 00   	movq	$0x0, -0x10(%rsp)
+      2d: 66 0f 70 c8 ee               	pshufd	$0xee, %xmm0, %xmm1     # xmm1 = xmm0[2,3,2,3]
+      32: 66 0f d4 c8                  	paddq	%xmm0, %xmm1
+      36: 66 48 0f 7e c8               	movq	%xmm1, %rax
+      3b: c3                           	retq

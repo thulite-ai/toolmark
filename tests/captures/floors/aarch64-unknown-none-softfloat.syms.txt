@@ -1,0 +1,62 @@
+
+aarch64-unknown-none-softfloat.o:	file format elf64-littleaarch64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 floor_probes.84b60b12e55a6e6f-cgu.0
+0000000000000000 l    d  .text.unlikely._RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes	0000000000000000 .text.unlikely._RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes
+0000000000000000 l       .text.unlikely._RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes	0000000000000000 $x
+0000000000000000 l    d  .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run	0000000000000000 .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run
+0000000000000000 l       .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run	0000000000000000 $x
+0000000000000000 l    d  .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l     F .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000098 _RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l       .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 $x
+0000000000000000 l    d  .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l     F .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	000000000000001c _RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l       .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 $x
+0000000000000000 l    d  .text.floor_arg_wipe	0000000000000000 .text.floor_arg_wipe
+0000000000000000 l       .text.floor_arg_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.floor_overlap_wipe	0000000000000000 .text.floor_overlap_wipe
+0000000000000000 l       .text.floor_overlap_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.floor_overwrite_wipe	0000000000000000 .text.floor_overwrite_wipe
+0000000000000000 l       .text.floor_overwrite_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.floor_page_short	0000000000000000 .text.floor_page_short
+0000000000000000 l       .text.floor_page_short	0000000000000000 $x
+0000000000000000 l    d  .text.floor_page_wipe	0000000000000000 .text.floor_page_wipe
+0000000000000000 l       .text.floor_page_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.floor_repointed_stack	0000000000000000 .text.floor_repointed_stack
+0000000000000000 l       .text.floor_repointed_stack	0000000000000000 $x
+0000000000000000 l    d  .text.floor_second_arg_wipe	0000000000000000 .text.floor_second_arg_wipe
+0000000000000000 l       .text.floor_second_arg_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.floor_stack_wipe	0000000000000000 .text.floor_stack_wipe
+0000000000000000 l       .text.floor_stack_wipe	0000000000000000 $x
+0000000000000000 l    d  .rodata..Lanon.e7b620783c514057e462a70c65c44a86.0	0000000000000000 .rodata..Lanon.e7b620783c514057e462a70c65c44a86.0
+0000000000000000 l       .rodata..Lanon.e7b620783c514057e462a70c65c44a86.0	0000000000000000 $d
+0000000000000000 l    d  .rodata..Lanon.e7b620783c514057e462a70c65c44a86.1	0000000000000000 .rodata..Lanon.e7b620783c514057e462a70c65c44a86.1
+0000000000000000 l       .rodata..Lanon.e7b620783c514057e462a70c65c44a86.1	0000000000000000 $d
+0000000000000000 l    d  .rodata.cst32	0000000000000000 .rodata.cst32
+0000000000000000 l       .rodata.cst32	0000000000000000 $d
+0000000000000000 l    d  .rodata.str1.1	0000000000000000 .rodata.str1.1
+0000000000000000 l       .rodata.str1.1	0000000000000000 $d
+0000000000000000 l    d  .rodata..Lanon.e7b620783c514057e462a70c65c44a86.4	0000000000000000 .rodata..Lanon.e7b620783c514057e462a70c65c44a86.4
+0000000000000000 l       .rodata..Lanon.e7b620783c514057e462a70c65c44a86.4	0000000000000000 $d
+0000000000000000 l       .comment	0000000000000000 $d
+0000000000000000 l       .eh_frame	0000000000000000 $d
+0000000000000000 g     F .text.unlikely._RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes	0000000000000030 _RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes
+0000000000000000         *UND*	0000000000000000 _RNvNtCsfmnYhcBFRHw_4core9panicking19assert_failed_inner
+0000000000000000 g     F .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run	0000000000000120 _RNvNtCsbopVci8uXUx_12floor_probes6floors3run
+0000000000000000 g     F .text.floor_arg_wipe	0000000000000014 floor_arg_wipe
+0000000000000000 g     F .text.floor_second_arg_wipe	0000000000000030 floor_second_arg_wipe
+0000000000000000 g     F .text.floor_stack_wipe	0000000000000030 floor_stack_wipe
+0000000000000000 g     F .text.floor_overlap_wipe	0000000000000014 floor_overlap_wipe
+0000000000000000 g     F .text.floor_overwrite_wipe	0000000000000020 floor_overwrite_wipe
+0000000000000000         *UND*	0000000000000000 memset
+0000000000000000 g     F .text.floor_page_wipe	000000000000000c floor_page_wipe
+0000000000000000 g     F .text.floor_page_short	000000000000000c floor_page_short
+0000000000000000 g     F .text.floor_repointed_stack	000000000000001c floor_repointed_stack
+0000000000000000         *UND*	0000000000000000 memcmp
+0000000000000000         *UND*	0000000000000000 _RNvMsa_NtCsfmnYhcBFRHw_4core3fmtNtB5_9Formatter10debug_list
+0000000000000000         *UND*	0000000000000000 _RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList5entry
+0000000000000000         *UND*	0000000000000000 _RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList6finish
+0000000000000000         *UND*	0000000000000000 _RNvXsd_NtNtNtCsfmnYhcBFRHw_4core3fmt3num3impyNtB9_7Display3fmt
+0000000000000000         *UND*	0000000000000000 _RNvXsC_NtNtCsfmnYhcBFRHw_4core3fmt3numyNtB7_8LowerHex3fmt
+0000000000000000         *UND*	0000000000000000 _RNvXsE_NtNtCsfmnYhcBFRHw_4core3fmt3numyNtB7_8UpperHex3fmt

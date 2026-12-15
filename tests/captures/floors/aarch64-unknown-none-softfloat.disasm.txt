@@ -1,0 +1,267 @@
+
+aarch64-unknown-none-softfloat.o:	file format elf64-littleaarch64
+
+Disassembly of section .text.unlikely._RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes>:
+       0: d10083ff     	sub	sp, sp, #0x20
+       4: a900fbe1     	stp	x1, x30, [sp, #0x8]
+       8: f9000fe2     	str	x2, [sp, #0x18]
+       c: 90000002     	adrp	x2, 0x0 <_RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes>
+		000000000000000c:  R_AARCH64_ADR_PREL_PG_HI21	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.1
+      10: 91000042     	add	x2, x2, #0x0
+		0000000000000010:  R_AARCH64_ADD_ABS_LO12_NC	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.1
+      14: aa0503e7     	mov	x7, x5
+      18: aa0403e6     	mov	x6, x4
+      1c: aa0303e5     	mov	x5, x3
+      20: 910023e1     	add	x1, sp, #0x8
+      24: 910063e3     	add	x3, sp, #0x18
+      28: aa0203e4     	mov	x4, x2
+      2c: 94000000     	bl	0x2c <_RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes+0x2c>
+		000000000000002c:  R_AARCH64_CALL26	_RNvNtCsfmnYhcBFRHw_4core9panicking19assert_failed_inner
+
+Disassembly of section .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run:
+
+0000000000000000 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run>:
+       0: a9bd7bfd     	stp	x29, x30, [sp, #-0x30]!
+       4: a90157f6     	stp	x22, x21, [sp, #0x10]
+       8: a9024ff4     	stp	x20, x19, [sp, #0x20]
+       c: d14007ff     	sub	sp, sp, #0x1, lsl #12   // =0x1000
+      10: f85b07ff     	ldr	xzr, [sp], #-0x50
+      14: 52800028     	mov	w8, #0x1                // =1
+      18: 910003f4     	mov	x20, sp
+      1c: 910083f5     	add	x21, sp, #0x20
+      20: a90023e8     	stp	x8, x8, [sp]
+      24: 2a0003f3     	mov	w19, w0
+      28: 910003e0     	mov	x0, sp
+      2c: a90123e8     	stp	x8, x8, [sp, #0x10]
+      30: 52800048     	mov	w8, #0x2                // =2
+      34: a90223e8     	stp	x8, x8, [sp, #0x20]
+      38: a90323e8     	stp	x8, x8, [sp, #0x30]
+      3c: 94000000     	bl	0x3c <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x3c>
+		000000000000003c:  R_AARCH64_CALL26	floor_arg_wipe
+      40: 910003e0     	mov	x0, sp
+      44: 910083e1     	add	x1, sp, #0x20
+      48: 94000000     	bl	0x48 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x48>
+		0000000000000048:  R_AARCH64_CALL26	floor_second_arg_wipe
+      4c: 910003e0     	mov	x0, sp
+      50: 94000000     	bl	0x50 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x50>
+		0000000000000050:  R_AARCH64_CALL26	floor_stack_wipe
+      54: f90023e0     	str	x0, [sp, #0x40]
+      58: 910103f6     	add	x22, sp, #0x40
+      5c: 910003e0     	mov	x0, sp
+      60: 94000000     	bl	0x60 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x60>
+		0000000000000060:  R_AARCH64_CALL26	floor_overlap_wipe
+      64: 910003e0     	mov	x0, sp
+      68: 94000000     	bl	0x68 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x68>
+		0000000000000068:  R_AARCH64_CALL26	floor_overwrite_wipe
+      6c: 910103e0     	add	x0, sp, #0x40
+      70: 52800021     	mov	w1, #0x1                // =1
+      74: 52820002     	mov	w2, #0x1000             // =4096
+      78: 94000000     	bl	0x78 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x78>
+		0000000000000078:  R_AARCH64_CALL26	memset
+      7c: 910103e0     	add	x0, sp, #0x40
+      80: 94000000     	bl	0x80 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x80>
+		0000000000000080:  R_AARCH64_CALL26	floor_page_wipe
+      84: 910103e0     	add	x0, sp, #0x40
+      88: 94000000     	bl	0x88 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x88>
+		0000000000000088:  R_AARCH64_CALL26	floor_page_short
+      8c: f90823f6     	str	x22, [sp, #0x1040]
+      90: 914007e8     	add	x8, sp, #0x1, lsl #12   // =0x1000
+      94: 91010108     	add	x8, x8, #0x40
+      98: 36000213     	tbz	w19, #0x0, 0xd8 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xd8>
+      9c: b203e3e8     	mov	x8, #0x2222222222222222 // =2459565876494606882
+      a0: f90823f5     	str	x21, [sp, #0x1040]
+      a4: d205cd08     	eor	x8, x8, #0x7878787878787878
+      a8: a90323e8     	stp	x8, x8, [sp, #0x30]
+      ac: a90223e8     	stp	x8, x8, [sp, #0x20]
+      b0: 914007e8     	add	x8, sp, #0x1, lsl #12   // =0x1000
+      b4: 91010108     	add	x8, x8, #0x40
+      b8: f94823e0     	ldr	x0, [sp, #0x1040]
+      bc: 94000000     	bl	0xbc <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xbc>
+		00000000000000bc:  R_AARCH64_CALL26	floor_repointed_stack
+      c0: 90000001     	adrp	x1, 0x0 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run>
+		00000000000000c0:  R_AARCH64_ADR_PREL_PG_HI21	.rodata.cst32
+      c4: 91000021     	add	x1, x1, #0x0
+		00000000000000c4:  R_AARCH64_ADD_ABS_LO12_NC	.rodata.cst32
+      c8: 910083e0     	add	x0, sp, #0x20
+      cc: 52800402     	mov	w2, #0x20               // =32
+      d0: 94000000     	bl	0xd0 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0xd0>
+		00000000000000d0:  R_AARCH64_CALL26	memcmp
+      d4: 35000160     	cbnz	w0, 0x100 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x100>
+      d8: f90823f4     	str	x20, [sp, #0x1040]
+      dc: 914007e8     	add	x8, sp, #0x1, lsl #12   // =0x1000
+      e0: f90827f5     	str	x21, [sp, #0x1048]
+      e4: 91010108     	add	x8, x8, #0x40
+      e8: 914007ff     	add	sp, sp, #0x1, lsl #12   // =0x1000
+      ec: 910143ff     	add	sp, sp, #0x50
+      f0: a9424ff4     	ldp	x20, x19, [sp, #0x20]
+      f4: a94157f6     	ldp	x22, x21, [sp, #0x10]
+      f8: a8c37bfd     	ldp	x29, x30, [sp], #0x30
+      fc: d65f03c0     	ret
+     100: 90000002     	adrp	x2, 0x0 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run>
+		0000000000000100:  R_AARCH64_ADR_PREL_PG_HI21	.rodata.cst32
+     104: 91000042     	add	x2, x2, #0x0
+		0000000000000104:  R_AARCH64_ADD_ABS_LO12_NC	.rodata.cst32
+     108: 90000005     	adrp	x5, 0x0 <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run>
+		0000000000000108:  R_AARCH64_ADR_PREL_PG_HI21	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.4
+     10c: 910000a5     	add	x5, x5, #0x0
+		000000000000010c:  R_AARCH64_ADD_ABS_LO12_NC	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.4
+     110: 910083e1     	add	x1, sp, #0x20
+     114: 2a1f03e0     	mov	w0, wzr
+     118: aa1f03e3     	mov	x3, xzr
+     11c: 94000000     	bl	0x11c <_RNvNtCsbopVci8uXUx_12floor_probes6floors3run+0x11c>
+		000000000000011c:  R_AARCH64_CALL26	_RINvNtCsfmnYhcBFRHw_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes
+
+Disassembly of section .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes>:
+       0: d100c3ff     	sub	sp, sp, #0x30
+       4: f9000bfe     	str	x30, [sp, #0x10]
+       8: a9024ff4     	stp	x20, x19, [sp, #0x20]
+       c: f9400014     	ldr	x20, [x0]
+      10: aa0103e0     	mov	x0, x1
+      14: 910003e8     	mov	x8, sp
+      18: 94000000     	bl	0x18 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x18>
+		0000000000000018:  R_AARCH64_CALL26	_RNvMsa_NtCsfmnYhcBFRHw_4core3fmtNtB5_9Formatter10debug_list
+      1c: 90000013     	adrp	x19, 0x0 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes>
+		000000000000001c:  R_AARCH64_ADR_PREL_PG_HI21	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.0
+      20: 91000273     	add	x19, x19, #0x0
+		0000000000000020:  R_AARCH64_ADD_ABS_LO12_NC	.rodata..Lanon.e7b620783c514057e462a70c65c44a86.0
+      24: 910003e0     	mov	x0, sp
+      28: 910063e1     	add	x1, sp, #0x18
+      2c: aa1303e2     	mov	x2, x19
+      30: f9000ff4     	str	x20, [sp, #0x18]
+      34: 94000000     	bl	0x34 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x34>
+		0000000000000034:  R_AARCH64_CALL26	_RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList5entry
+      38: 91002288     	add	x8, x20, #0x8
+      3c: 910003e0     	mov	x0, sp
+      40: 910063e1     	add	x1, sp, #0x18
+      44: aa1303e2     	mov	x2, x19
+      48: f9000fe8     	str	x8, [sp, #0x18]
+      4c: 94000000     	bl	0x4c <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x4c>
+		000000000000004c:  R_AARCH64_CALL26	_RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList5entry
+      50: 91004288     	add	x8, x20, #0x10
+      54: 910003e0     	mov	x0, sp
+      58: 910063e1     	add	x1, sp, #0x18
+      5c: aa1303e2     	mov	x2, x19
+      60: f9000fe8     	str	x8, [sp, #0x18]
+      64: 94000000     	bl	0x64 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x64>
+		0000000000000064:  R_AARCH64_CALL26	_RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList5entry
+      68: 91006288     	add	x8, x20, #0x18
+      6c: 910003e0     	mov	x0, sp
+      70: 910063e1     	add	x1, sp, #0x18
+      74: aa1303e2     	mov	x2, x19
+      78: f9000fe8     	str	x8, [sp, #0x18]
+      7c: 94000000     	bl	0x7c <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x7c>
+		000000000000007c:  R_AARCH64_CALL26	_RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList5entry
+      80: 910003e0     	mov	x0, sp
+      84: 94000000     	bl	0x84 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x84>
+		0000000000000084:  R_AARCH64_CALL26	_RNvMs6_NtNtCsfmnYhcBFRHw_4core3fmt8buildersNtB5_9DebugList6finish
+      88: a9424ff4     	ldp	x20, x19, [sp, #0x20]
+      8c: f9400bfe     	ldr	x30, [sp, #0x10]
+      90: 9100c3ff     	add	sp, sp, #0x30
+      94: d65f03c0     	ret
+
+Disassembly of section .text._RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes:
+
+0000000000000000 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes>:
+       0: b9401028     	ldr	w8, [x1, #0x10]
+       4: f9400000     	ldr	x0, [x0]
+       8: 37c80068     	tbnz	w8, #0x19, 0x14 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x14>
+       c: 37d00068     	tbnz	w8, #0x1a, 0x18 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x18>
+      10: 14000000     	b	0x10 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x10>
+		0000000000000010:  R_AARCH64_JUMP26	_RNvXsd_NtNtNtCsfmnYhcBFRHw_4core3fmt3num3impyNtB9_7Display3fmt
+      14: 14000000     	b	0x14 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x14>
+		0000000000000014:  R_AARCH64_JUMP26	_RNvXsC_NtNtCsfmnYhcBFRHw_4core3fmt3numyNtB7_8LowerHex3fmt
+      18: 14000000     	b	0x18 <_RNvXs1g_NtCsfmnYhcBFRHw_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes+0x18>
+		0000000000000018:  R_AARCH64_JUMP26	_RNvXsE_NtNtCsfmnYhcBFRHw_4core3fmt3numyNtB7_8UpperHex3fmt
+
+Disassembly of section .text.floor_arg_wipe:
+
+0000000000000000 <floor_arg_wipe>:
+       0: f900001f     	str	xzr, [x0]
+       4: f900041f     	str	xzr, [x0, #0x8]
+       8: f900081f     	str	xzr, [x0, #0x10]
+       c: f9000c1f     	str	xzr, [x0, #0x18]
+      10: d65f03c0     	ret
+
+Disassembly of section .text.floor_overlap_wipe:
+
+0000000000000000 <floor_overlap_wipe>:
+       0: f900001f     	str	xzr, [x0]
+       4: f900041f     	str	xzr, [x0, #0x8]
+       8: f900001f     	str	xzr, [x0]
+       c: f900041f     	str	xzr, [x0, #0x8]
+      10: d65f03c0     	ret
+
+Disassembly of section .text.floor_overwrite_wipe:
+
+0000000000000000 <floor_overwrite_wipe>:
+       0: b203e3e8     	mov	x8, #0x2222222222222222 // =2459565876494606882
+       4: f900001f     	str	xzr, [x0]
+       8: d205cd08     	eor	x8, x8, #0x7878787878787878
+       c: f900041f     	str	xzr, [x0, #0x8]
+      10: f900081f     	str	xzr, [x0, #0x10]
+      14: f9000c1f     	str	xzr, [x0, #0x18]
+      18: f9000008     	str	x8, [x0]
+      1c: d65f03c0     	ret
+
+Disassembly of section .text.floor_page_short:
+
+0000000000000000 <floor_page_short>:
+       0: 2a1f03e1     	mov	w1, wzr
+       4: 52810002     	mov	w2, #0x800              // =2048
+       8: 14000000     	b	0x8 <floor_page_short+0x8>
+		0000000000000008:  R_AARCH64_JUMP26	memset
+
+Disassembly of section .text.floor_page_wipe:
+
+0000000000000000 <floor_page_wipe>:
+       0: 2a1f03e1     	mov	w1, wzr
+       4: 52820002     	mov	w2, #0x1000             // =4096
+       8: 14000000     	b	0x8 <floor_page_wipe+0x8>
+		0000000000000008:  R_AARCH64_JUMP26	memset
+
+Disassembly of section .text.floor_repointed_stack:
+
+0000000000000000 <floor_repointed_stack>:
+       0: 91008008     	add	x8, x0, #0x20
+       4: 910003e9     	mov	x9, sp
+       8: 9100011f     	mov	sp, x8
+       c: a9bf7fff     	stp	xzr, xzr, [sp, #-0x10]!
+      10: a9bf7fff     	stp	xzr, xzr, [sp, #-0x10]!
+      14: 9100013f     	mov	sp, x9
+      18: d65f03c0     	ret
+
+Disassembly of section .text.floor_second_arg_wipe:
+
+0000000000000000 <floor_second_arg_wipe>:
+       0: d10043ff     	sub	sp, sp, #0x10
+       4: 52800028     	mov	w8, #0x1                // =1
+       8: 910023e9     	add	x9, sp, #0x8
+       c: f90007e8     	str	x8, [sp, #0x8]
+      10: f94007e8     	ldr	x8, [sp, #0x8]
+      14: f9000008     	str	x8, [x0]
+      18: f900003f     	str	xzr, [x1]
+      1c: f900043f     	str	xzr, [x1, #0x8]
+      20: f900083f     	str	xzr, [x1, #0x10]
+      24: f9000c3f     	str	xzr, [x1, #0x18]
+      28: 910043ff     	add	sp, sp, #0x10
+      2c: d65f03c0     	ret
+
+Disassembly of section .text.floor_stack_wipe:
+
+0000000000000000 <floor_stack_wipe>:
+       0: d100c3ff     	sub	sp, sp, #0x30
+       4: a9402408     	ldp	x8, x9, [x0]
+       8: a9412c0a     	ldp	x10, x11, [x0, #0x10]
+       c: f90013ff     	str	xzr, [sp, #0x20]
+      10: f9000fff     	str	xzr, [sp, #0x18]
+      14: 8b080128     	add	x8, x9, x8
+      18: f9000bff     	str	xzr, [sp, #0x10]
+      1c: 8b0a0169     	add	x9, x11, x10
+      20: f90007ff     	str	xzr, [sp, #0x8]
+      24: 8b080120     	add	x0, x9, x8
+      28: 9100c3ff     	add	sp, sp, #0x30
+      2c: d65f03c0     	ret

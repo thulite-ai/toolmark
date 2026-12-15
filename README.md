@@ -83,6 +83,7 @@ no_branches = true
 name = "<mycrate::Key as core::ops::drop::Drop>::drop"
 require_wipe = true
 min_wipe_ops = 4
+min_wipe_bytes = 32       # 32 distinct bytes of *self (arg0) zero at every return
 ```
 
 Before LTO, on the crate's own assembly:
@@ -115,7 +116,7 @@ Both samples use Rust 1.100.1 and LLVM 23.1.5 on x86-64 Linux. This
 excerpt shows the regressed `leaky-div` fixture with shortened paths.
 
 ```text
-crypto-ct-gate 0.1.0
+crypto-ct-gate 0.2.0
 mode: linked
 claim: linked: this run read the disassembly of the final linked artifact, after link-time optimization. It covers only the symbols that still exist there.
 target: x86_64-unknown-linux-gnu (x86_64)
@@ -175,16 +176,18 @@ function (or group of functions).
 | `name` | string | One function. Choose one of `name`, `prefix`, or `drop_impls`. |
 | `prefix` | string | Every function whose name starts with this text. `""` selects every function in the input. |
 | `drop_impls` | string | Every demangled `<path::Type as core::ops::drop::Drop>::drop` under this crate or module path. Applies to the implementing type, excluding similarly named modules and `drop_in_place` glue. |
-| `no_float_div` | bool | Reject floating-point division alone (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*` and AArch64 `fdiv`). |
+| `no_float_div` | bool | Reject floating-point division alone (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv`, `fdivp`, `fdivr`, `fdivrp`, `fidiv`, `fidivr`; AArch64 `fdiv` and SVE `fdivr`). |
 | `forbid_division` | bool | Includes `no_float_div`. Also fail on an integer division instruction (`div`, `idiv` on x86-64; `udiv`, `sdiv` on AArch64) and on a call to a division routine of the compiler's support library (`__udivti3`, `__umodti3`, `__aeabi_uidiv` and the like). |
 | `forbid_mnemonics` | array of strings | Fail on any of these mnemonics, for example `["divsd", "fdiv"]`. |
-| `no_branches` | bool | Fail on a conditional branch (`jcc`, `loop`; `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), an indirect jump (`jmp *%reg`, a jump table, mutable `jmp *slot(%rip)`, `br`), and an indirect call (`call *%reg`, mutable `call *slot(%rip)`, `blr`). Verified linker GOT slots (`*sym@GOTPCREL(%rip)` or resolved dynamic-relocation slots) are fixed targets. Calls and tail calls to `memcmp`, `bcmp`, `__memcmpeq` and `wmemcmp` still fail as `forbid_vt_compare`. |
+| `no_branches` | bool | Fail on a conditional branch (`jcc`, `loop`; `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`), an indirect jump (`jmp *%reg`, a jump table, mutable `jmp *slot(%rip)`, `br`), and an indirect call (`call *%reg`, mutable `call *slot(%rip)`, `blr`). Verified linker GOT slots (`*sym@GOTPCREL(%rip)` or resolved dynamic-relocation slots) are fixed targets. Calls and tail calls to `memcmp`, `bcmp`, `__memcmpeq`, `wmemcmp`, `strcmp`, `strncmp` and the C library's `__memcmp_*`, `__strcmp_*` and `__strncmp_*` variants (such as `__memcmp_avx2_movbe`) still fail as `forbid_vt_compare`. |
 | `slice_ct_eq` | bool | Check a scalar byte-slice equality loop with public length guards. Use instead of `no_branches`. Includes the comparison-helper ban. |
 | `allow_loop_back_edges` | bool | With `no_branches`: accept a conditional branch back to an earlier instruction of the same symbol, and list it. |
 | `require_wipe` | bool | Require zeroing stores or wipe calls in the body. |
 | `min_wipe_ops` | integer ≥ 1 | With `require_wipe`: the least number of zeroing stores and wipe calls together. Default 1. |
 | `wipe_calls` | array of strings | With `require_wipe`, count calls to these helpers only after their own `require_wipe` entry passes in the same run. |
 | `min_memset_bytes` | integer ≥ 1 | With `require_wipe`, require one reachable, proven zero fill of at least this many bytes. |
+| `min_wipe_bytes` | integer ≥ 1 | With `require_wipe`, require at least this many distinct bytes of `wipe_target` to be proven zero on every path that returns. See below for what is counted. |
+| `wipe_target` | `"arg0"` … `"arg5"`, `"stack"` or `"any"` | With `min_wipe_bytes`: the object counted. `"argN"` is the memory the N-th integer argument register pointed to on entry (`%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`, `%r9`; `x0` to `x5`). `"stack"` is the function's own frame. `"any"` is whichever one of these has the most counted bytes. Default `"arg0"`. |
 | `require_wipe_in_loop` | bool | With `require_wipe`, require a counted store or call on a reachable control-flow cycle. |
 | `require_call_in_loop` | string | With `require_wipe`, require a counted call to this specific helper on a reachable cycle. This also lists the helper. |
 | `min_barriers` | integer | With `require_wipe`, `asm` mode only: the least number of matched inline-assembly marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, or `InlineAsm Start`/`InlineAsm End`) in the body. |
@@ -261,7 +264,9 @@ named by its raw name only. Names from other languages are matched raw.
   input loads, and one conditional back-edge spanning the first load. Calls,
   in-loop exits and additional branches fail. This deliberately narrow
   shape may reject vectorized, unrolled or differently arranged clean loops.
-  It cannot prove which values are public.
+  It cannot prove which values are public. The check is structural: it does
+  not detect a loop counter that the compared data changes (through `cmov`,
+  `csel` or arithmetic), so a loop that ends early that way can pass.
 - **`require_wipe`** counts reachable zero stores and calls, including
   `rep stos` with a zero accumulator, `dc zva`, `bzero`, `explicit_bzero`
   and zero-fill `memset`. A listed helper needs an unambiguous raw target
@@ -277,7 +282,69 @@ named by its raw name only. Names from other languages are matched raw.
   AArch64 `w1` and `x2`). It also recognizes immediate-count `rep stos`
   and a narrow set of counted scalar loops. It never adds separate fills
   together. **It cannot tell what the store overwrites.** A stack wipe
-  can satisfy a floor even if a caller's buffer remains untouched.
+  can satisfy it even if a caller's buffer remains untouched; use
+  `min_wipe_bytes` for that.
+- **`min_wipe_bytes`** counts distinct bytes of one object (`wipe_target`)
+  that are proven zero when the function returns or tail calls. It is a
+  forward data-flow pass over the reachable instructions of the one body:
+  - *Pointers.* A store counts only when its address is an argument
+    register's value on entry or the stack pointer's value on entry plus a
+    known constant. The pass follows register copies (callee-saved
+    registers included), `lea`, `add`/`sub`/`inc`/`dec` of constants, AArch64
+    `mov` and `add`/`sub` immediates, and pre- and post-indexed write-back.
+    A pointer loaded from memory (a spill, or a field such as a heap
+    buffer's address) is not tracked.
+  - *Zero stores.* Immediate zero; a register shown to hold zero (`xor` or
+    `sub` of itself, `mov $0`, AArch64 `xzr`/`wzr`); a vector register
+    zeroed at the stored width (`pxor`, `xorps`, `vpxor`, `movi #0`, `fmov
+    d, xzr`) stored with `movups`, `movdqu`, `vmovdqu*`, AArch64 `str q`/`stp
+    q` and the like; `push $0` while the stack pointer is tracked; `stos`, and
+    `rep stos` with a known `%rcx` count, with a zero accumulator and the
+    direction flag clear; and a call or tail call to `memset`, `memset_explicit`,
+    `explicit_memset`, `bzero` or `explicit_bzero` with a tracked
+    destination, a zero fill byte and a constant length in the argument
+    registers. A byte written twice counts once.
+  - *Overwrites.* A store not shown to write zero takes its bytes back.
+    Pointers in two argument registers may point to the same memory, so it
+    also drops everything counted for the other arguments. A store of
+    unknown width drops the whole object, and a non-zero store to an
+    untracked address drops everything. A zero store to an untracked
+    address is listed and not counted. Stack bytes at or above the stack
+    pointer on entry belong to the caller and are not counted.
+  - *Calls.* Any call or tail call other than the fills above drops
+    everything counted, because the callee may write it, and every call
+    drops counted stack bytes below the stack pointer, where the callee's
+    frame goes. A function that wipes and then calls a deallocator fails;
+    put the floor on the function that does the stores.
+  - *The stack pointer.* `sub`/`add` of constants, `push`, `pop`, `leave`,
+    `and` alignment (which starts a new frame base) and moves from a
+    register that holds a frame address are followed. Any other write
+    (`mov %rdi, %rsp`, `sub %rax, %rsp`, `mov sp, x8`) forgets the stack
+    pointer, every register that held a frame address and every stack byte
+    counted so far, even if the old value is put back later. Stores through
+    them, pushes included, then count for nothing, and a later call drops
+    everything.
+  - *Control flow.* The pass starts at the entry and follows fallthrough
+    and resolved local branches, so unreachable stores count for nothing.
+    Where paths join, a byte counts only if it is counted on every incoming
+    path. The floor must hold at every reachable return and tail call, and
+    the report gives the smallest count. A path that ends in a trap (`ud2`,
+    `brk`) or unwinds does not return and is not measured. A jump table or
+    other unresolved jump measures 0. A pointer stepped in a loop is not
+    tracked across the back edge, so a loop that walks a buffer counts
+    nothing unless it is `rep stos` or one of the fill calls. A store inside
+    a loop to a fixed offset of a pointer the loop does not change still
+    counts its bytes on the paths that leave the loop after it.
+  - *Not modelled:* memory contents (a value stored and loaded back is
+    unknown), x87 and MMX stores, masked AVX-512 stores (listed, not
+    counted), SVE stores, `dc zva`, arguments after the sixth, and
+    asynchronous writes such as a signal handler's frame below the x86-64
+    red zone. Every other instruction that writes memory is treated as a
+    non-zero store to its address. The pass assumes the calling convention
+    (System V on x86-64, AAPCS64 on AArch64), that incoming arguments do not
+    point into the function's own frame, and that the fill routines do what
+    their names say. Within those assumptions the count can be too low and
+    is meant never to be too high.
 - A call is counted only when its target is named in the input. In a linked
   x86-64 ELF file, a call through a global offset table slot is named from
   the dynamic relocations. In a linked AArch64 file such a call (an `adrp`,
@@ -365,6 +432,24 @@ Each probe is a function in the same executable. For example, the
 | Array equality | XOR accumulation | `a == b` calls `bcmp` in the size profile |
 | Floating-point division | — | `divsd` |
 
+`fixtures/pq/floors.toml` (exit 0) and `fixtures/pq/floor-regressions.toml`
+(exit 1) check the byte-floor probes in `fixtures/pq/src/floors.rs`:
+
+| Probe | Policy | Result |
+| --- | --- | --- |
+| `floor_arg_wipe`: four zero stores to the caller's block | 32 bytes of `arg0` | 32, holds |
+| `floor_second_arg_wipe`: zeroes the second argument | 32 bytes of `arg1` / `arg0` | 32, holds / 0, fails |
+| `floor_stack_wipe`: wipes a stack copy, caller's block untouched | 32 bytes of `stack` / `arg0` | 32, holds / 0, fails, while `min_wipe_ops = 4` passes |
+| `floor_overlap_wipe`: four stores to the same 16 bytes | 32 bytes of `arg0` | 16, fails |
+| `floor_overwrite_wipe`: zeroes 32 bytes, then writes 8 non-zero | 32 bytes of `arg0` | 24, fails |
+| `floor_repointed_stack`: pushes zeros through `%rsp`/`sp` aimed at the block | 32 bytes of `any` | 0, fails |
+| `floor_page_wipe` / `floor_page_short`: `memset` of 4096 / 2048 bytes | 4096 bytes of `arg0` | holds / 2048, fails |
+
+```sh
+crypto-ct-gate linked --policy fixtures/pq/floors.toml fixtures/pq/target/release/pq-probes
+crypto-ct-gate linked --policy fixtures/pq/floor-regressions.toml fixtures/pq/target/release/pq-probes
+```
+
 For example, require each emitted destructor in a module to call a checked
 wipe helper inside a loop.
 
@@ -440,6 +525,12 @@ conditional branch. It is not a statement about `subtle` in general.
   `scripts/regen-aarch64-captures.sh` makes the captures again. The captured
   objects are the single object fat LTO produces for each consumer's static
   library. They are relocatable files, not executables.
+- **Byte floors, x86-64 and AArch64, from captures.** `tests/captures/floors/`
+  holds the assembly and the object listings of the byte-floor probes built
+  alone with Rust 1.100.1 for `x86_64-unknown-linux-gnu` and
+  `aarch64-unknown-none-softfloat` (`scripts/regen-floor-captures.sh`).
+  `tests/floor_captures.rs` runs both modes on them. The same probes run
+  live in `tests/pq.rs` on x86-64 Linux.
 - **Not verified:** a live run on an AArch64 or macOS host, linked AArch64
   executables, x86-64 Mach-O, and any compiler other than rustc. Windows
   (PE/COFF) is not supported. The live tests are compiled only on x86-64

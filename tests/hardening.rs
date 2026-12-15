@@ -42,6 +42,13 @@ fn compare_calls_and_tails() {
         (ARM, "bl _ZN4demo4bcmp17h1234567890abcdefE"),
         (X86, "jmp _memcmp"),
         (ARM, "b ___memcmpeq"),
+        (X86, "callq strcmp@PLT"),
+        (X86, "jmp strncmp"),
+        (ARM, "bl _strcmp"),
+        (X86, "callq __memcmp_avx2_movbe"),
+        (X86, "jmp *__memcmp_evex_movbe@GOTPCREL(%rip)"),
+        (ARM, "b ___memcmp_sse4_1"),
+        (X86, "call __strncmp_sse42"),
     ] {
         let r = inspect(arch, "name='f'\nno_branches=true", &function("f", code));
         assert!(
@@ -50,6 +57,12 @@ fn compare_calls_and_tails() {
         );
     }
     assert!(passes(X86, "no_branches=true", "call my_memcmp\nret"));
+    for name in ["my_strcmp", "strcmpx", "memcmp_ct"] {
+        assert!(
+            passes(X86, "no_branches=true", &format!("call {name}\nret")),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -63,7 +76,27 @@ fn floating_point_division() {
             &format!("{op} %xmm1, %xmm0")
         ));
     }
+    // x87, in register and memory forms.
+    for code in [
+        "fdiv %st(1), %st",
+        "fdivp %st, %st(1)",
+        "fdivr %st(1), %st",
+        "fdivrp %st, %st(1)",
+        "fdivl (%rdi)",
+        "fdivrs (%rdi)",
+        "fidivl (%rdi)",
+        "fidivrs (%rdi)",
+    ] {
+        assert!(!passes(X86, "no_float_div=true", code), "{code}");
+    }
+    assert!(passes(X86, "no_float_div=true", "fmulp %st, %st(1)"));
     assert!(!passes(ARM, "no_float_div=true", "fdiv d0, d1, d2"));
+    // SVE reversed division.
+    assert!(!passes(
+        ARM,
+        "no_float_div=true",
+        "fdivr z0.s, p0/m, z0.s, z1.s"
+    ));
     assert!(passes(ARM, "no_float_div=true", "udiv x0, x1, x2"));
 }
 

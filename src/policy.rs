@@ -13,6 +13,12 @@
 //! require_wipe = true
 //! min_wipe_ops = 4
 //! allow_inlined = true
+//!
+//! [[symbol]]
+//! name = "mycrate::Secret::wipe"
+//! require_wipe = true
+//! min_wipe_bytes = 32       # distinct bytes of the object arg0 points to
+//! wipe_target = "arg0"
 //! ```
 //!
 //! The reader is strict: an unknown key, a value of the wrong type, an entry
@@ -67,6 +73,45 @@ impl Selector {
     }
 }
 
+/// Which object a byte-counted wipe floor (`min_wipe_bytes`) counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WipeTarget {
+    /// The memory the n-th integer argument register points to on entry
+    /// (`%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`, `%r9`; `x0` to `x5`).
+    Arg(u8),
+    /// The function's own stack frame, below the stack pointer on entry.
+    Stack,
+    /// Whichever one of the argument objects or the stack frame has the most
+    /// counted bytes.
+    Any,
+}
+
+impl WipeTarget {
+    /// The target a policy file names.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "stack" => Some(Self::Stack),
+            "any" => Some(Self::Any),
+            _ => name
+                .strip_prefix("arg")
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|n| *n <= 5 && name.len() == 4)
+                .map(Self::Arg),
+        }
+    }
+}
+
+impl fmt::Display for WipeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Arg(n) => write!(f, "arg{n}"),
+            Self::Stack => f.write_str("stack"),
+            Self::Any => f.write_str("any"),
+        }
+    }
+}
+
 /// One `[[symbol]]` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
@@ -104,6 +149,11 @@ pub struct SymbolRule {
     pub min_barriers: u32,
     /// Minimum bytes in one proven zero fill.
     pub min_memset_bytes: u32,
+    /// Minimum distinct bytes of [`SymbolRule::wipe_target`] proven zero on
+    /// every path that returns (0 when not given).
+    pub min_wipe_bytes: u32,
+    /// The object `min_wipe_bytes` counts (`arg0` when not given).
+    pub wipe_target: WipeTarget,
     /// Require at least one counted wipe on a reachable cycle.
     pub require_wipe_in_loop: bool,
     /// Require a counted call to this helper on a reachable cycle.
@@ -323,6 +373,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     let mut prefix = None;
     let mut drops = None;
     let mut min_wipe_ops = None;
+    let mut target_line = None;
     let mut rule = SymbolRule {
         selector: Selector::Name(String::new()),
         arch: None,
@@ -334,6 +385,8 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         allow_loop_back_edges: false,
         slice_ct_eq: false,
         min_memset_bytes: 0,
+        min_wipe_bytes: 0,
+        wipe_target: WipeTarget::Arg(0),
         require_wipe_in_loop: false,
         require_call_in_loop: None,
         require_wipe: false,
@@ -385,6 +438,25 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
                 if rule.min_memset_bytes == 0 {
                     return bad(entry.line, "`min_memset_bytes` must be at least 1");
                 }
+            }
+            "min_wipe_bytes" => {
+                rule.min_wipe_bytes = as_count(entry)?;
+                if rule.min_wipe_bytes == 0 {
+                    return bad(entry.line, "`min_wipe_bytes` must be at least 1");
+                }
+            }
+            "wipe_target" => {
+                let text = as_str(entry)?;
+                let Some(target) = WipeTarget::from_name(text) else {
+                    return bad(
+                        entry.line,
+                        format!(
+                            "unknown wipe_target `{text}` (use \"arg0\" to \"arg5\", \"stack\" or \"any\")"
+                        ),
+                    );
+                };
+                rule.wipe_target = target;
+                target_line = Some(entry.line);
             }
             "forbid_mnemonics" => {
                 rule.forbid_mnemonics = as_names(entry)?
@@ -459,7 +531,13 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     if rule.slice_ct_eq && rule.no_branches {
         return bad(table.line, "choose either `slice_ct_eq` or `no_branches`");
     }
+    if let Some(line) = target_line
+        && rule.min_wipe_bytes == 0
+    {
+        return bad(line, "`wipe_target` needs `min_wipe_bytes`");
+    }
     let wipe_detail = rule.min_memset_bytes > 0
+        || rule.min_wipe_bytes > 0
         || rule.require_wipe_in_loop
         || rule.require_call_in_loop.is_some()
         || min_wipe_ops.is_some()
@@ -479,7 +557,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Policy, Selector};
+    use super::{Policy, Selector, WipeTarget};
     use crate::model::{Arch, Mode};
 
     const GOOD: &str = r#"
@@ -632,6 +710,56 @@ forbid_division = true
                 .0
                 .contains("UTF-8")
         );
+    }
+
+    #[test]
+    fn reads_byte_floors() {
+        let entry = |body: &str| format!("version = 1\n[[symbol]]\nname = 'a'\n{body}\n");
+        let rule = |body: &str| Policy::parse(entry(body).as_bytes()).map(|p| p.symbols[0].clone());
+        let plain = rule("require_wipe = true\nmin_wipe_bytes = 32").unwrap();
+        assert_eq!(
+            (plain.min_wipe_bytes, plain.wipe_target),
+            (32, WipeTarget::Arg(0))
+        );
+        for (name, target) in [
+            ("arg0", WipeTarget::Arg(0)),
+            ("arg5", WipeTarget::Arg(5)),
+            ("stack", WipeTarget::Stack),
+            ("any", WipeTarget::Any),
+        ] {
+            let parsed = rule(&format!(
+                "require_wipe = true\nmin_wipe_bytes = 8\nwipe_target = '{name}'"
+            ))
+            .unwrap();
+            assert_eq!(parsed.wipe_target, target);
+            assert_eq!(target.to_string(), name);
+        }
+        for (body, needle) in [
+            ("require_wipe = true\nmin_wipe_bytes = 0", "at least 1"),
+            (
+                "no_branches = true\nmin_wipe_bytes = 8",
+                "need `require_wipe",
+            ),
+            (
+                "require_wipe = true\nwipe_target = 'arg0'",
+                "needs `min_wipe_bytes",
+            ),
+            (
+                "require_wipe = true\nmin_wipe_bytes = 8\nwipe_target = 'arg6'",
+                "unknown wipe_target",
+            ),
+            (
+                "require_wipe = true\nmin_wipe_bytes = 8\nwipe_target = 'arg01'",
+                "unknown wipe_target",
+            ),
+            (
+                "require_wipe = true\nmin_wipe_bytes = 8\nwipe_target = 'heap'",
+                "unknown wipe_target",
+            ),
+        ] {
+            let error = rule(body).unwrap_err();
+            assert!(error.0.contains(needle), "{body:?} gave {error}");
+        }
     }
 
     #[test]

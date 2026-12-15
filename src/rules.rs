@@ -10,12 +10,17 @@
 //! - `slice_ct_eq`: guarded single-loop comparison.
 //! - `require_wipe`: at least the stated number of zeroing stores and wipe
 //!   calls, each of which the report lists.
+//! - `min_wipe_bytes`: at least the stated number of distinct bytes of one
+//!   object (an argument's pointee or the stack frame) proven zero on every
+//!   path that returns.
 //!
-//! The wipe rule scans reachable instructions. It knows a register
-//! holds zero only from instructions since the last point where control can
-//! join from elsewhere, and it does not follow calls. It can tell that a
-//! store writes zero. It cannot tell what the store overwrites.
+//! The operation-counting wipe rule scans reachable instructions. It knows a
+//! register holds zero only from instructions since the last point where
+//! control can join from elsewhere, and it does not follow calls. It can tell
+//! that a store writes zero. It cannot tell what the store overwrites; the
+//! byte floor (`min_wipe_bytes`) can, for the objects it tracks.
 
+mod bytes;
 mod fill;
 mod flow;
 mod slice;
@@ -306,6 +311,21 @@ fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
         })
 }
 
+/// Comparison routines that return early at the first difference, including
+/// the C library's tuned variants (`__memcmp_avx2_movbe`, `__strcmp_sse42`).
+fn is_vt_compare_helper(leaf: &str) -> bool {
+    let bare = leaf.strip_prefix('_').unwrap_or(leaf);
+    matches!(
+        leaf,
+        "memcmp" | "bcmp" | "__memcmpeq" | "wmemcmp" | "strcmp" | "strncmp"
+    ) || matches!(
+        bare,
+        "memcmp" | "bcmp" | "__memcmpeq" | "wmemcmp" | "strcmp" | "strncmp"
+    ) || ["__memcmp_", "__strcmp_", "__strncmp_"]
+        .iter()
+        .any(|prefix| leaf.starts_with(prefix) || bare.starts_with(prefix))
+}
+
 fn compare_helpers(arch: Arch, format: Format, body: &Body, shown: &str, outcome: &mut Outcome) {
     let before = outcome.findings.len();
     for insn in &body.insns {
@@ -316,17 +336,7 @@ fn compare_helpers(arch: Arch, format: Format, body: &Body, shown: &str, outcome
         if let Some(raw) = names.find(|raw| {
             spellings(plain_target(raw), format).iter().any(|name| {
                 let leaf = name.rsplit("::").next().unwrap_or(name);
-                matches!(
-                    leaf,
-                    "memcmp"
-                        | "bcmp"
-                        | "__memcmpeq"
-                        | "wmemcmp"
-                        | "_memcmp"
-                        | "_bcmp"
-                        | "___memcmpeq"
-                        | "_wmemcmp"
-                )
+                is_vt_compare_helper(leaf)
             })
         }) {
             outcome.findings.push(finding(
@@ -364,10 +374,18 @@ fn division(
         let op = base_mnemonic(&insn.mnemonic);
         let (float, hardware) = match arch {
             Arch::X86_64 => (
-                matches!(op, "divss" | "divsd" | "divps" | "divpd") || op.starts_with("vdiv"),
+                matches!(op, "divss" | "divsd" | "divps" | "divpd")
+                    || op.starts_with("vdiv")
+                    // x87: fdiv, fdivp, fdivr, fdivrp, fidiv, fidivr and their size suffixes.
+                    || op.starts_with("fdiv")
+                    || op.starts_with("fidiv"),
                 X86_DIVISION,
             ),
-            Arch::Aarch64 => (op == "fdiv" || op.starts_with("fdiv."), AARCH64_DIVISION),
+            // `fdivr` is the SVE reversed form.
+            Arch::Aarch64 => (
+                matches!(op, "fdiv" | "fdivr") || op.starts_with("fdiv."),
+                AARCH64_DIVISION,
+            ),
         };
         if float {
             outcome.findings.push(finding(
@@ -607,6 +625,9 @@ fn wipe(
     });
 
     wipe_details(body, rule, shown, &start, &scan, outcome);
+    if rule.min_wipe_bytes > 0 {
+        bytes::check(arch, format, body, rule, shown, &start, outcome);
+    }
 }
 
 fn wipe_details(

@@ -1,0 +1,26 @@
+version = 1
+
+# Byte-counted wipe floors that hold. See src/floors.rs.
+
+[[symbol]]
+name = "floor_arg_wipe"
+require_wipe = true
+min_wipe_bytes = 32
+wipe_target = "arg0"
+
+[[symbol]]
+name = "floor_second_arg_wipe"
+require_wipe = true
+min_wipe_bytes = 32
+wipe_target = "arg1"
+
+[[symbol]]
+name = "floor_stack_wipe"
+require_wipe = true
+min_wipe_bytes = 32
+wipe_target = "stack"
+
+[[symbol]]
+name = "floor_page_wipe"
+require_wipe = true
+min_wipe_bytes = 4096

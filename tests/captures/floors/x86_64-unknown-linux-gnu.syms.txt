@@ -1,0 +1,45 @@
+
+x86_64-unknown-linux-gnu.o:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 floor_probes.84b60b12e55a6e6f-cgu.0
+0000000000000000 l    d  .text.unlikely._RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes	0000000000000000 .text.unlikely._RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes
+0000000000000000 l       .rodata.cst16	0000000000000000 .LCPI1_0
+0000000000000010 l       .rodata.cst16	0000000000000000 .LCPI1_1
+0000000000000020 l       .rodata.cst16	0000000000000000 .LCPI1_2
+0000000000000000 l    d  .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run	0000000000000000 .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run
+0000000000000000 l     O .rodata.cst32	0000000000000020 .Lanon.b0d7a8fc5131431c45a648941a38392d.2
+0000000000000000 l    d  .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l     F .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	000000000000009a _RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRAyj4_NtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l    d  .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000000 .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l     F .text._RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes	0000000000000026 _RNvXs1g_NtCsiNekjdl96nZ_4core3fmtRyNtB6_5Debug3fmtCsbopVci8uXUx_12floor_probes
+0000000000000000 l    d  .text.floor_arg_wipe	0000000000000000 .text.floor_arg_wipe
+0000000000000000 l    d  .text.floor_overlap_wipe	0000000000000000 .text.floor_overlap_wipe
+0000000000000000 l    d  .text.floor_overwrite_wipe	0000000000000000 .text.floor_overwrite_wipe
+0000000000000000 l    d  .text.floor_page_short	0000000000000000 .text.floor_page_short
+0000000000000000 l    d  .text.floor_page_wipe	0000000000000000 .text.floor_page_wipe
+0000000000000000 l    d  .text.floor_repointed_stack	0000000000000000 .text.floor_repointed_stack
+0000000000000000 l    d  .text.floor_second_arg_wipe	0000000000000000 .text.floor_second_arg_wipe
+0000000000000000 l    d  .text.floor_stack_wipe	0000000000000000 .text.floor_stack_wipe
+0000000000000000 l    d  .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.0	0000000000000000 .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.0
+0000000000000000 l    d  .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.1	0000000000000000 .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.1
+0000000000000000 l    d  .rodata.str1.1	0000000000000000 .rodata.str1.1
+0000000000000000 l    d  .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.4	0000000000000000 .data.rel.ro..Lanon.b0d7a8fc5131431c45a648941a38392d.4
+0000000000000000 g     F .text.unlikely._RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes	0000000000000033 _RINvNtCsiNekjdl96nZ_4core9panicking13assert_failedAyj4_BM_ECsbopVci8uXUx_12floor_probes
+0000000000000000         *UND*	0000000000000000 _RNvNtCsiNekjdl96nZ_4core9panicking19assert_failed_inner
+0000000000000000 g     F .text._RNvNtCsbopVci8uXUx_12floor_probes6floors3run	0000000000000126 _RNvNtCsbopVci8uXUx_12floor_probes6floors3run
+0000000000000000 g     F .text.floor_arg_wipe	0000000000000020 floor_arg_wipe
+0000000000000000 g     F .text.floor_second_arg_wipe	0000000000000036 floor_second_arg_wipe
+0000000000000000 g     F .text.floor_stack_wipe	000000000000003c floor_stack_wipe
+0000000000000000 g     F .text.floor_overlap_wipe	000000000000001f floor_overlap_wipe
+0000000000000000 g     F .text.floor_overwrite_wipe	000000000000002d floor_overwrite_wipe
+0000000000000000         *UND*	0000000000000000 memset
+0000000000000000 g     F .text.floor_page_wipe	000000000000000d floor_page_wipe
+0000000000000000 g     F .text.floor_page_short	000000000000000d floor_page_short
+0000000000000000 g     F .text.floor_repointed_stack	0000000000000018 floor_repointed_stack
+0000000000000000         *UND*	0000000000000000 _RNvMsa_NtCsiNekjdl96nZ_4core3fmtNtB5_9Formatter10debug_list
+0000000000000000         *UND*	0000000000000000 _RNvMs6_NtNtCsiNekjdl96nZ_4core3fmt8buildersNtB5_9DebugList5entry
+0000000000000000         *UND*	0000000000000000 _RNvMs6_NtNtCsiNekjdl96nZ_4core3fmt8buildersNtB5_9DebugList6finish
+0000000000000000         *UND*	0000000000000000 _RNvXsd_NtNtNtCsiNekjdl96nZ_4core3fmt3num3impyNtB9_7Display3fmt
+0000000000000000         *UND*	0000000000000000 _RNvXsC_NtNtCsiNekjdl96nZ_4core3fmt3numyNtB7_8LowerHex3fmt
+0000000000000000         *UND*	0000000000000000 _RNvXsE_NtNtCsiNekjdl96nZ_4core3fmt3numyNtB7_8UpperHex3fmt

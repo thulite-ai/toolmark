@@ -1,6 +1,8 @@
 //! Code generation probes only. These are not cryptographic implementations.
 use std::hint::black_box;
 
+mod floors;
+
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub fn array_equal(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -142,4 +144,5 @@ fn main() {
     black_box(&state);
     hmac_partial(&mut state);
     black_box(&state);
+    floors::run(true);
 }

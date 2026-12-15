@@ -1,0 +1,44 @@
+version = 1
+
+# Each entry fails its byte floor. See src/floors.rs.
+
+# Wipes a stack copy and leaves the caller's block untouched.
+[[symbol]]
+name = "floor_stack_wipe"
+require_wipe = true
+min_wipe_ops = 4
+min_wipe_bytes = 32
+wipe_target = "arg0"
+
+# Wipes the second argument, not the first.
+[[symbol]]
+name = "floor_second_arg_wipe"
+require_wipe = true
+min_wipe_bytes = 32
+wipe_target = "arg0"
+
+# Four zero stores to the same 16 bytes.
+[[symbol]]
+name = "floor_overlap_wipe"
+require_wipe = true
+min_wipe_ops = 4
+min_wipe_bytes = 32
+
+# A non-zero store over the first 8 wiped bytes.
+[[symbol]]
+name = "floor_overwrite_wipe"
+require_wipe = true
+min_wipe_bytes = 32
+
+# Zeros pushed through a stack pointer aimed at the caller's block.
+[[symbol]]
+name = "floor_repointed_stack"
+require_wipe = true
+min_wipe_bytes = 32
+wipe_target = "any"
+
+# memset of half the page.
+[[symbol]]
+name = "floor_page_short"
+require_wipe = true
+min_wipe_bytes = 4096

@@ -72,3 +72,48 @@ fn array_equality_lowers_to_a_compare_helper() {
         run.stdout
     );
 }
+
+#[test]
+fn byte_floors_hold() {
+    probe("release", "fixtures/pq/floors.toml")
+        .expect_exit(0)
+        .expect_text("checked (linked claims, 4 symbols)")
+        .expect_text("min_wipe_bytes: ok: 32 bytes of arg0 proven zero on every path that returns")
+        .expect_text("min_wipe_bytes: ok: 32 bytes of arg1 proven zero on every path that returns")
+        .expect_text("min_wipe_bytes: ok: 32 bytes of stack proven zero on every path that returns")
+        .expect_text(
+            "min_wipe_bytes: ok: 4096 bytes of arg0 proven zero on every path that returns",
+        );
+}
+
+#[test]
+fn byte_floor_regressions() {
+    let run = probe("release", "fixtures/pq/floor-regressions.toml");
+    run.expect_exit(1)
+        // Six byte floors, and the operation count of the repointed probe,
+        // whose pushes the operation count never counted.
+        .expect_text("rule failures (7):")
+        .expect_text("RULE FAILURE: floor_repointed_stack: require_wipe")
+        // The stack copy is wiped: the operation count passes, the byte floor does not.
+        .expect_text("require_wipe: ok: 4 zeroing stores and 0 wipe calls observed; the floor is 4")
+        .expect_text("RULE FAILURE: floor_stack_wipe: min_wipe_bytes")
+        .expect_text("RULE FAILURE: floor_second_arg_wipe: min_wipe_bytes")
+        .expect_text(
+            "0 bytes of arg0 proven zero on every path that returns, below the floor of 32",
+        )
+        .expect_text("RULE FAILURE: floor_overlap_wipe: min_wipe_bytes")
+        .expect_text(
+            "16 bytes of arg0 proven zero on every path that returns, below the floor of 32",
+        )
+        .expect_text("RULE FAILURE: floor_overwrite_wipe: min_wipe_bytes")
+        .expect_text(
+            "24 bytes of arg0 proven zero on every path that returns, below the floor of 32",
+        )
+        .expect_text("RULE FAILURE: floor_repointed_stack: min_wipe_bytes")
+        .expect_text("0 bytes of any proven zero on every path that returns, below the floor of 32")
+        .expect_text("stack pointer repointed: stack positions and counted stack bytes are no longer tracked")
+        .expect_text("RULE FAILURE: floor_page_short: min_wipe_bytes")
+        .expect_text(
+            "2048 bytes of arg0 proven zero on every path that returns, below the floor of 4096",
+        );
+}
