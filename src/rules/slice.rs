@@ -151,5 +151,6 @@ pub(super) fn check(arch: Arch, body: &Body, shown: &str, outcome: &mut Outcome)
         passed: result.is_ok(),
         summary,
         observed: Vec::new(),
+        wipe_coverage: None,
     });
 }

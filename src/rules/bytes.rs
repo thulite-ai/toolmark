@@ -1,10 +1,13 @@
-//! Byte-counted wipe floors (`min_wipe_bytes`).
+//! Byte-counted wipe floors (`min_wipe_bytes`), exact byte-interval requirements
+//! (`required_zero_ranges`), `--explain-wipe` coverage maps, and fixed-address
+//! memory access verification (`fixed_addresses`).
 //!
 //! A forward data-flow pass over the reachable instructions of one body. It
-//! knows where a register points only when the value comes from an argument
-//! register or the stack pointer on entry, through register copies and
-//! constant offsets. It records, per object, which byte offsets hold zero.
+//! tracks addresses derived from an entry argument register, the stack pointer
+//! on entry, or a fixed PC/RIP-relative static symbol address through register
+//! copies and constant offsets.
 //!
+//! For wipe floors (`min_wipe_bytes` and `required_zero_ranges`):
 //! - A zero store adds its bytes; the same byte stored twice counts once.
 //! - A store that is not shown to write zero removes its bytes. Pointers in
 //!   different argument registers may alias, so it also drops everything
@@ -15,20 +18,29 @@
 //!   Any call also drops counted stack bytes below the stack pointer.
 //! - Where paths join, a byte counts only if it is counted on every
 //!   incoming path.
-//! - The floor is checked at every reachable return and tail call, and the
-//!   smallest count is the result.
+//! - The floor or required intervals are checked at every reachable return
+//!   and tail call.
 //! - When the stack pointer gets a value that is not a known offset into
 //!   the frame, every stack position and every counted stack byte is
 //!   forgotten, and later stores through it count for nothing.
+//!
+//! For `fixed_addresses`:
+//! - After the forward pass converges to its fixed point, every reachable
+//!   memory load and store must resolve to a tracked entry-argument pointer,
+//!   the tracked stack pointer, or a fixed PC/RIP-relative/static symbol
+//!   address plus a known constant offset.
+//! - Register-indexed lookups (such as S-box table accesses), loaded pointers,
+//!   loop-stepped pointers, and unsettled analyses fail closed as rule failures.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::{
-    Arch, Body, BranchKind, CallKind, Check, Finding, Insn, Outcome, X86_CALLER_SAVED,
-    X86_GPR_GROUPS, X86_IMPLICIT_WRITERS, X86_NON_WRITERS, X86_VECTOR_MOVES, X86_XORS,
-    base_mnemonic, branch_kind, call_kind, flow, is_call, is_jump, is_zero_number, split_operands,
-    x86_is_memory, x86_is_register, x86_stem, x86_stos_accumulator, x86_vector_index,
+    Arch, Body, BranchKind, CallKind, Check, Finding, Insn, Outcome, WipeCoverage,
+    X86_CALLER_SAVED, X86_GPR_GROUPS, X86_IMPLICIT_WRITERS, X86_NON_WRITERS, X86_VECTOR_MOVES,
+    X86_XORS, base_mnemonic, body_source, branch_kind, call_kind, finding, flow, is_call, is_jump,
+    is_zero_number, split_operands, takes_code_target, x86_is_memory, x86_is_register, x86_stem,
+    x86_stos_accumulator, x86_vector_index,
 };
 use crate::demangle::plain_target;
 use crate::model::Format;
@@ -43,6 +55,8 @@ enum Base {
     /// the index of the instruction that aligned the pointer down; `limit`
     /// is the most the base can be above the stack pointer on entry.
     Frame { at: Option<usize>, limit: i64 },
+    /// A fixed PC/RIP-relative or static symbol address (GOT, `.rodata`, static).
+    Static,
 }
 
 /// What a register is known to hold.
@@ -52,7 +66,7 @@ enum Val {
     Ptr(Base, i64),
     /// A number.
     Const(u64),
-    /// The address of a named function.
+    /// The address of a named symbol (such as a GOT-loaded pointer).
     Sym(String),
     /// A vector register whose low `n` bytes are zero.
     Zeros(u8),
@@ -118,6 +132,18 @@ impl Spans {
         Self(out)
     }
 
+    /// Returns the half-open sub-intervals of `[lo, hi)` that are not in `self`.
+    fn missing_in(&self, lo: i64, hi: i64) -> Vec<(i64, i64)> {
+        if lo >= hi {
+            return Vec::new();
+        }
+        let mut rem = Self(vec![(lo, hi)]);
+        for &(a, b) in &self.0 {
+            rem.remove(a, b);
+        }
+        rem.0
+    }
+
     fn bytes(&self) -> u64 {
         self.0
             .iter()
@@ -130,6 +156,29 @@ impl Spans {
     }
 }
 
+/// One event logged by the data-flow step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LogEntry {
+    text: String,
+    clobber: bool,
+}
+
+impl LogEntry {
+    fn note(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            clobber: false,
+        }
+    }
+
+    fn clobber(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            clobber: true,
+        }
+    }
+}
+
 /// What is known before one instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct State {
@@ -139,8 +188,8 @@ struct State {
     backward: bool,
 }
 
-/// Where a store goes.
-#[derive(Clone, Copy)]
+/// Where a memory access goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Addr {
     At(Base, i64),
     Unknown,
@@ -203,9 +252,11 @@ impl State {
         self.zeroed.values().map(Spans::bytes).sum()
     }
 
-    fn drop_all(&mut self, log: &mut Vec<String>, why: &str) {
+    fn drop_all(&mut self, log: &mut Vec<LogEntry>, why: &str) {
         if self.total() > 0 {
-            log.push(format!("{why}: all counted bytes dropped"));
+            log.push(LogEntry::clobber(format!(
+                "{why}: all counted bytes dropped"
+            )));
         }
         self.zeroed.clear();
     }
@@ -217,7 +268,23 @@ impl State {
             .retain(|other, _| *other == base || matches!(other, Base::Frame { .. }) != frame);
     }
 
-    fn store(&mut self, addr: Addr, width: Option<u64>, zero: bool, log: &mut Vec<String>) {
+    fn store(&mut self, addr: Addr, width: Option<u64>, zero: bool, log: &mut Vec<LogEntry>) {
+        if matches!(addr, Addr::At(Base::Static, _)) {
+            if zero {
+                log.push(LogEntry::note(
+                    "zero store not counted: targets a static address rather than an argument or stack frame",
+                ));
+            } else {
+                let before = self.total();
+                self.drop_aliases(Base::Static);
+                if self.total() != before {
+                    log.push(LogEntry::clobber(
+                        "store not shown to be zero to static address: counted argument bytes dropped",
+                    ));
+                }
+            }
+            return;
+        }
         let place = match addr {
             Addr::At(base, off) => width.and_then(|w| {
                 let w = i64::try_from(w).ok()?;
@@ -225,6 +292,7 @@ impl State {
                 // A frame store counts only below the stack pointer on entry.
                 match base {
                     Base::Frame { limit, .. } if hi.checked_add(limit)? > 0 => None,
+                    Base::Static => None,
                     _ => Some((base, off, hi)),
                 }
             }),
@@ -237,10 +305,15 @@ impl State {
         match (place, zero) {
             (Some((base, lo, hi)), true) => {
                 self.zeroed.entry(base).or_default().add(lo, hi);
-                log.push(format!("zero store to {}", span(base, lo, hi)));
+                log.push(LogEntry::note(format!(
+                    "zero store to {}",
+                    span(base, lo, hi)
+                )));
             }
             (None, true) => {
-                log.push("zero store not counted: its address or width is not tracked".to_owned());
+                log.push(LogEntry::note(
+                    "zero store not counted: its address or width is not tracked",
+                ));
             }
             (Some((base, lo, hi)), false) => {
                 let mut changed = self
@@ -252,10 +325,10 @@ impl State {
                 changed |= self.zeroed.len() != before;
                 self.zeroed.retain(|_, spans| !spans.is_empty());
                 if changed {
-                    log.push(format!(
+                    log.push(LogEntry::clobber(format!(
                         "store not shown to be zero overwrites {}: those bytes and any that may alias them are no longer counted",
                         span(base, lo, hi)
-                    ));
+                    )));
                 }
             }
             (None, false) => match known_base {
@@ -264,10 +337,10 @@ impl State {
                     self.zeroed.remove(&base);
                     self.drop_aliases(base);
                     if self.total() != before {
-                        log.push(format!(
+                        log.push(LogEntry::clobber(format!(
                             "store of unknown width to {}: nothing counted for it or its aliases",
                             name(base)
-                        ));
+                        )));
                     }
                 }
                 _ => self.drop_all(log, "store not shown to be zero to an untracked address"),
@@ -277,12 +350,14 @@ impl State {
 
     /// The effect of handing control to another function, which may use the
     /// stack below the stack pointer.
-    fn callee_frame(&mut self, sp: &str, log: &mut Vec<String>) {
+    fn callee_frame(&mut self, sp: &str, log: &mut Vec<LogEntry>) {
         if let Some(Val::Ptr(base @ Base::Frame { .. }, off)) = self.regs.get(sp).cloned() {
             if let Some(spans) = self.zeroed.get_mut(&base)
                 && spans.remove(i64::MIN, off)
             {
-                log.push("the callee's frame overwrites counted stack bytes".to_owned());
+                log.push(LogEntry::clobber(
+                    "the callee's frame overwrites counted stack bytes",
+                ));
             }
             self.drop_aliases(base);
             self.zeroed.retain(|_, spans| !spans.is_empty());
@@ -293,7 +368,7 @@ impl State {
 
     /// Sets the stack pointer. Anything but an offset into the frame
     /// forgets every stack position and every counted stack byte.
-    fn set_sp(&mut self, sp: &str, value: Option<Val>, log: &mut Vec<String>) {
+    fn set_sp(&mut self, sp: &str, value: Option<Val>, log: &mut Vec<LogEntry>) {
         if let Some(value @ Val::Ptr(Base::Frame { .. }, _)) = value {
             self.regs.insert(sp.to_owned(), value);
             return;
@@ -303,16 +378,33 @@ impl State {
             .retain(|_, v| !matches!(v, Val::Ptr(Base::Frame { .. }, _)));
         self.zeroed
             .retain(|base, _| !matches!(base, Base::Frame { .. }));
-        log.push(
-            "stack pointer repointed: stack positions and counted stack bytes are no longer tracked"
-                .to_owned(),
-        );
+        log.push(LogEntry::clobber(
+            "stack pointer repointed: stack positions and counted stack bytes are no longer tracked",
+        ));
     }
 
     fn sp_offset(&self, sp: &str) -> Option<(Base, i64)> {
         match self.regs.get(sp) {
             Some(Val::Ptr(base @ Base::Frame { .. }, off)) => Some((*base, *off)),
             _ => None,
+        }
+    }
+
+    fn target_spans(&self, target: WipeTarget) -> Spans {
+        match target {
+            WipeTarget::Arg(n) => self.zeroed.get(&Base::Arg(n)).cloned().unwrap_or_default(),
+            WipeTarget::Stack => self
+                .zeroed
+                .iter()
+                .filter(|(b, _)| matches!(b, Base::Frame { .. }))
+                .max_by_key(|(_, s)| s.bytes())
+                .map_or_else(Spans::default, |(_, s)| s.clone()),
+            WipeTarget::Any => self
+                .zeroed
+                .values()
+                .max_by_key(|s| s.bytes())
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 }
@@ -322,11 +414,23 @@ fn name(base: Base) -> String {
         Base::Arg(n) => format!("arg{n}"),
         Base::Frame { at: None, .. } => "stack".to_owned(),
         Base::Frame { at: Some(i), .. } => format!("stack (aligned at instruction {i})"),
+        Base::Static => "static".to_owned(),
     }
 }
 
 fn span(base: Base, lo: i64, hi: i64) -> String {
     format!("{}[{lo}..{hi})", name(base))
+}
+
+fn format_intervals(intervals: &[(i64, i64)]) -> String {
+    if intervals.is_empty() {
+        return "(none)".to_owned();
+    }
+    intervals
+        .iter()
+        .map(|(lo, hi)| format!("[{lo}, {hi})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A signed number in decimal or `0x` hexadecimal, with an optional `$`
@@ -452,7 +556,7 @@ impl Ctx<'_> {
     }
 
     /// The effect of calling (or tail calling) `callee`.
-    fn call(&self, st: &mut State, callee: Option<&str>, log: &mut Vec<String>) {
+    fn call(&self, st: &mut State, callee: Option<&str>, log: &mut Vec<LogEntry>) {
         let sp_known = st.sp_offset(self.sp()).is_some();
         st.callee_frame(self.sp(), log);
         let kind = callee.map(|raw| (raw, call_kind(self.format, self.rule, raw)));
@@ -483,9 +587,9 @@ impl Ctx<'_> {
         };
         match (sp_known, dst, zero_fill, length) {
             (true, Some((base, off)), true, Some(n)) => {
-                log.push(format!(
+                log.push(LogEntry::note(format!(
                     "`{shown}` with a zero fill and a length of {n} bytes"
-                ));
+                )));
                 st.store(Addr::At(base, off), Some(n), true, log);
             }
             _ => st.drop_all(
@@ -498,38 +602,29 @@ impl Ctx<'_> {
     }
 }
 
-/// The result of the pass.
-struct Floor {
-    bytes: u64,
-    observed: Vec<String>,
+/// Converged state of the forward data-flow pass.
+struct Analysis {
+    input: Vec<Option<State>>,
+    logs: BTreeMap<usize, Vec<LogEntry>>,
+    exits: BTreeMap<usize, State>,
+    preds: Vec<Vec<usize>>,
+    settled: bool,
 }
 
 #[allow(
     clippy::too_many_lines,
-    reason = "the work list, the exits and the evidence read best together"
+    reason = "the work list and control transitions read best in one place"
 )]
-fn measure(ctx: &Ctx<'_>, body: &Body, target: WipeTarget) -> Floor {
-    let count = |st: &State| -> u64 {
-        let frames = || {
-            st.zeroed
-                .iter()
-                .filter(|(b, _)| matches!(b, Base::Frame { .. }))
-                .map(|(_, s)| s.bytes())
-        };
-        match target {
-            WipeTarget::Arg(n) => st.zeroed.get(&Base::Arg(n)).map_or(0, Spans::bytes),
-            WipeTarget::Stack => frames().max().unwrap_or(0),
-            WipeTarget::Any => st.zeroed.values().map(Spans::bytes).max().unwrap_or(0),
-        }
-    };
+fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
     let n = body.insns.len();
     let mut input: Vec<Option<State>> = vec![None; n];
     if let Some(first) = input.first_mut() {
         *first = Some(State::entry(ctx.arch));
     }
     let mut queue: BTreeSet<usize> = BTreeSet::from([0]);
-    let mut logs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    let mut exits: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut logs: BTreeMap<usize, Vec<LogEntry>> = BTreeMap::new();
+    let mut exits: BTreeMap<usize, State> = BTreeMap::new();
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut budget = n.saturating_mul(64).saturating_add(1024);
     let mut settled = true;
     while let Some(i) = queue.pop_first() {
@@ -561,18 +656,23 @@ fn measure(ctx: &Ctx<'_>, body: &Body, target: WipeTarget) -> Floor {
                 edges.push(t);
             }
             Control::Return => {
-                exits.insert(i, count(&st));
-                log.push(format!("return: {} bytes of {target}", count(&st)));
+                if let Some(target) = target {
+                    let bytes = st.target_spans(target).bytes();
+                    log.push(LogEntry::note(format!("return: {bytes} bytes of {target}")));
+                }
+                exits.insert(i, st.clone());
             }
             Control::Leave { conditional } => {
                 let mut tail = st.clone();
                 let callee = callee(ctx.arch, insn, &tail);
                 ctx.call(&mut tail, callee.as_deref(), &mut log);
-                exits.insert(i, count(&tail));
-                log.push(format!(
-                    "leaves the body: {} bytes of {target}",
-                    count(&tail)
-                ));
+                if let Some(target) = target {
+                    let bytes = tail.target_spans(target).bytes();
+                    log.push(LogEntry::note(format!(
+                        "leaves the body: {bytes} bytes of {target}"
+                    )));
+                }
+                exits.insert(i, tail);
                 if conditional {
                     edges.push(i.saturating_add(1));
                 }
@@ -581,6 +681,11 @@ fn measure(ctx: &Ctx<'_>, body: &Body, target: WipeTarget) -> Floor {
         }
         logs.insert(i, log);
         for t in edges {
+            if let Some(pred_list) = preds.get_mut(t)
+                && !pred_list.contains(&i)
+            {
+                pred_list.push(i);
+            }
             let Some(slot) = input.get_mut(t) else {
                 continue;
             };
@@ -594,25 +699,13 @@ fn measure(ctx: &Ctx<'_>, body: &Body, target: WipeTarget) -> Floor {
             }
         }
     }
-    let mut observed = Vec::new();
-    for (i, lines) in &logs {
-        let Some(insn) = body.insns.get(*i) else {
-            continue;
-        };
-        for line in lines {
-            observed.push(format!("{}: {}: {line}", insn.at, insn.text()));
-        }
+    Analysis {
+        input,
+        logs,
+        exits,
+        preds,
+        settled,
     }
-    let bytes = if !settled {
-        observed.push("not counted: the analysis did not settle within its step limit".to_owned());
-        0
-    } else if let Some(fewest) = exits.values().min() {
-        *fewest
-    } else {
-        observed.push("not counted: no reachable return or tail call".to_owned());
-        0
-    };
-    Floor { bytes, observed }
 }
 
 fn callee(arch: Arch, insn: &Insn, st: &State) -> Option<String> {
@@ -635,7 +728,196 @@ fn callee(arch: Arch, insn: &Insn, st: &State) -> Option<String> {
     }
 }
 
-/// Checks `rule.min_wipe_bytes` on `body` and records the result.
+/// Finds the latest clobbering event on any path reaching `exit_idx`.
+fn last_clobber_for_exit(analysis: &Analysis, body: &Body, exit_idx: usize) -> Option<String> {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![exit_idx];
+    while let Some(node) = stack.pop() {
+        if !visited.insert(node) {
+            continue;
+        }
+        if let Some(pred_list) = analysis.preds.get(node) {
+            for &pred in pred_list {
+                if !visited.contains(&pred) {
+                    stack.push(pred);
+                }
+            }
+        }
+    }
+    for &idx in visited.iter().rev() {
+        if let Some(entries) = analysis.logs.get(&idx)
+            && let Some(entry) = entries.iter().rev().find(|e| e.clobber)
+            && let Some(insn) = body.insns.get(idx)
+        {
+            return Some(format!("{}: {}: {}", insn.at, insn.text(), entry.text));
+        }
+    }
+    None
+}
+
+fn render_bar_line(spans: &Spans, lo: i64, hi: i64) -> String {
+    let total = hi.abs_diff(lo);
+    let cells = usize::try_from(total).unwrap_or(64).clamp(1, 64);
+    let cells_u64 = u64::try_from(cells).unwrap_or(64);
+    let mut bar = String::with_capacity(cells);
+    for cell in 0..cells {
+        let c = u64::try_from(cell).unwrap_or(0);
+        let c_next = c.saturating_add(1);
+        let off_lo = i64::try_from(total.saturating_mul(c) / cells_u64).unwrap_or(0);
+        let off_hi = i64::try_from(total.saturating_mul(c_next) / cells_u64).unwrap_or(0);
+        let b_lo = lo.saturating_add(off_lo);
+        let b_hi = lo.saturating_add(off_hi);
+        // Conservative: mark `█` only when every byte in the bucket is proven zero.
+        let covered = b_lo < b_hi && spans.missing_in(b_lo, b_hi).is_empty();
+        bar.push(if covered { '█' } else { '?' });
+    }
+    let missing_bytes: u64 = spans
+        .missing_in(lo, hi)
+        .iter()
+        .map(|(a, b)| b.abs_diff(*a))
+        .sum();
+    let zero_bytes = total.saturating_sub(missing_bytes);
+    if total > 64 {
+        let scale = total.div_ceil(cells_u64);
+        format!("  [{lo}..{hi})  {bar}  ({zero_bytes}/{total} B zero, 1 cell = {scale} B)")
+    } else {
+        format!("  [{lo}..{hi})  {bar}  ({zero_bytes}/{total} B zero)")
+    }
+}
+
+fn build_wipe_coverage(
+    target: WipeTarget,
+    proven_spans: &Spans,
+    floor_bytes: Option<u32>,
+    required_ranges: &[(i64, i64)],
+    passed: bool,
+    weakest_exit: Option<String>,
+    last_clobber: Option<String>,
+) -> WipeCoverage {
+    let proven_bytes = proven_spans.bytes();
+    let display_ranges: Vec<(i64, i64)> = if required_ranges.is_empty() {
+        let floor = i64::from(floor_bytes.unwrap_or(0));
+        match target {
+            WipeTarget::Stack => {
+                let min_lo = proven_spans
+                    .0
+                    .first()
+                    .map_or(-floor, |&(lo, _)| lo.min(-floor));
+                let max_hi = proven_spans.0.last().map_or(0, |&(_, hi)| hi.max(0));
+                if min_lo < max_hi {
+                    vec![(min_lo, max_hi)]
+                } else {
+                    Vec::new()
+                }
+            }
+            WipeTarget::Arg(_) | WipeTarget::Any => {
+                let min_lo = proven_spans.0.first().map_or(0, |&(lo, _)| lo.min(0));
+                let max_hi = proven_spans
+                    .0
+                    .last()
+                    .map_or(floor, |&(_, hi)| hi.max(min_lo.saturating_add(floor)));
+                if min_lo < max_hi {
+                    vec![(min_lo, max_hi)]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    } else {
+        required_ranges.to_vec()
+    };
+    let missing_intervals = if !required_ranges.is_empty() {
+        let mut missing = Spans::default();
+        for &(lo, hi) in required_ranges {
+            for (m_lo, m_hi) in proven_spans.missing_in(lo, hi) {
+                missing.add(m_lo, m_hi);
+            }
+        }
+        missing.0
+    } else if passed {
+        Vec::new()
+    } else {
+        let mut missing = Spans::default();
+        for &(lo, hi) in &display_ranges {
+            for (m_lo, m_hi) in proven_spans.missing_in(lo, hi) {
+                missing.add(m_lo, m_hi);
+            }
+        }
+        missing.0
+    };
+
+    let expected_total: u64 = if required_ranges.is_empty() {
+        u64::from(floor_bytes.unwrap_or(0))
+    } else {
+        let mut req = Spans::default();
+        for &(lo, hi) in required_ranges {
+            req.add(lo, hi);
+        }
+        req.bytes()
+    };
+
+    let mut ascii_map = Vec::new();
+    ascii_map.push(format!(
+        "wipe map ({target}, {proven_bytes}/{expected_total} bytes proven zero; █ = proven zero, ? = not established):"
+    ));
+    for &(lo, hi) in &display_ranges {
+        ascii_map.push(render_bar_line(proven_spans, lo, hi));
+    }
+    ascii_map.push(format!(
+        "  proven zero: {}",
+        format_intervals(&proven_spans.0)
+    ));
+    if !missing_intervals.is_empty() {
+        ascii_map.push(format!(
+            "  missing: {}",
+            format_intervals(&missing_intervals)
+        ));
+    }
+    if let Some(exit) = &weakest_exit {
+        ascii_map.push(format!("  weakest exit: {exit}"));
+    } else {
+        ascii_map.push("  weakest exit: (none: no reachable return or tail call)".to_owned());
+    }
+    if let Some(clobber) = &last_clobber {
+        ascii_map.push(format!("  last clobber: {clobber}"));
+    }
+
+    WipeCoverage {
+        target: target.to_string(),
+        proven_bytes,
+        floor_bytes,
+        zero_intervals: proven_spans.0.clone(),
+        required_intervals: required_ranges.to_vec(),
+        missing_intervals,
+        weakest_exit,
+        last_clobber,
+        ascii_map,
+    }
+}
+
+fn format_observed(analysis: &Analysis, body: &Body) -> Vec<String> {
+    let mut observed = Vec::new();
+    for (i, entries) in &analysis.logs {
+        let Some(insn) = body.insns.get(*i) else {
+            continue;
+        };
+        for entry in entries {
+            observed.push(format!("{}: {}: {}", insn.at, insn.text(), entry.text));
+        }
+    }
+    if !analysis.settled {
+        observed.push("not counted: the analysis did not settle within its step limit".to_owned());
+    } else if analysis.exits.is_empty() {
+        observed.push("not counted: no reachable return or tail call".to_owned());
+    }
+    observed
+}
+
+/// Checks `rule.min_wipe_bytes` and/or `rule.required_zero_ranges` on `body`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "shares one data-flow pass between byte floor and required-range checks"
+)]
 pub(super) fn check(
     arch: Arch,
     format: Format,
@@ -647,31 +929,423 @@ pub(super) fn check(
 ) {
     let ctx = Ctx { arch, format, rule };
     let target = rule.wipe_target;
-    let floor = measure(&ctx, body, target);
-    let passed = floor.bytes >= u64::from(rule.min_wipe_bytes);
-    let mut summary = format!(
-        "{} bytes of {target} proven zero on every path that returns",
-        floor.bytes
-    );
-    let _ = write!(summary, "; the floor is {}", rule.min_wipe_bytes);
-    if !passed {
-        outcome.findings.push(Finding {
-            symbol: shown.to_owned(),
+    let analysis = analyze(&ctx, body, Some(target));
+    let observed = format_observed(&analysis, body);
+    let (source_file, source_line) = body_source(body);
+
+    if rule.min_wipe_bytes > 0 {
+        let (weak_idx, weak_spans) = if !analysis.settled || analysis.exits.is_empty() {
+            (None, Spans::default())
+        } else {
+            analysis
+                .exits
+                .iter()
+                .map(|(&idx, st)| (idx, st.target_spans(target)))
+                .min_by_key(|(idx, sp)| (sp.bytes(), *idx))
+                .map_or((None, Spans::default()), |(idx, sp)| (Some(idx), sp))
+        };
+        let bytes = weak_spans.bytes();
+        let passed = analysis.settled
+            && !analysis.exits.is_empty()
+            && bytes >= u64::from(rule.min_wipe_bytes);
+        let weakest_exit = weak_idx
+            .and_then(|idx| body.insns.get(idx))
+            .map(|insn| format!("{}: {}", insn.at, insn.text()));
+        let last_clobber = weak_idx.and_then(|idx| last_clobber_for_exit(&analysis, body, idx));
+        let coverage = build_wipe_coverage(
+            target,
+            &weak_spans,
+            Some(rule.min_wipe_bytes),
+            &[],
+            passed,
+            weakest_exit,
+            last_clobber,
+        );
+        let mut summary =
+            format!("{bytes} bytes of {target} proven zero on every path that returns");
+        let _ = write!(summary, "; the floor is {}", rule.min_wipe_bytes);
+        if !passed {
+            outcome.findings.push(Finding {
+                symbol: shown.to_owned(),
+                rule: "min_wipe_bytes",
+                at: start.to_owned(),
+                instruction: format!("(whole body, {} instructions)", body.insns.len()),
+                detail: format!(
+                    "{bytes} bytes of {target} proven zero on every path that returns, below the floor of {}",
+                    rule.min_wipe_bytes
+                ),
+                source_file: source_file.clone(),
+                source_line,
+            });
+        }
+        outcome.checks.push(Check {
             rule: "min_wipe_bytes",
-            at: start.to_owned(),
-            instruction: format!("(whole body, {} instructions)", body.insns.len()),
-            detail: format!(
-                "{} bytes of {target} proven zero on every path that returns, below the floor of {}",
-                floor.bytes, rule.min_wipe_bytes
-            ),
+            passed,
+            summary,
+            observed: observed.clone(),
+            wipe_coverage: Some(coverage),
         });
     }
+
+    if !rule.required_zero_ranges.is_empty() {
+        let (common_spans, weak_idx) = if !analysis.settled || analysis.exits.is_empty() {
+            (Spans::default(), None)
+        } else {
+            let mut common: Option<Spans> = None;
+            let mut worst: Option<(u64, u64, usize)> = None;
+            for (&idx, st) in &analysis.exits {
+                let sp = st.target_spans(target);
+                common = Some(match common {
+                    None => sp.clone(),
+                    Some(prev) => prev.intersect(&sp),
+                });
+                let missing_bytes: u64 = rule
+                    .required_zero_ranges
+                    .iter()
+                    .flat_map(|&(lo, hi)| sp.missing_in(lo, hi))
+                    .map(|(a, b)| b.abs_diff(a))
+                    .sum();
+                let key = (missing_bytes, u64::MAX - sp.bytes(), idx);
+                let replace = worst.is_none_or(|w| (key.0, key.1) > (w.0, w.1));
+                if replace {
+                    worst = Some((key.0, key.1, idx));
+                }
+            }
+            (common.unwrap_or_default(), worst.map(|(_, _, idx)| idx))
+        };
+        let weakest_exit = weak_idx
+            .and_then(|idx| body.insns.get(idx))
+            .map(|insn| format!("{}: {}", insn.at, insn.text()));
+        let last_clobber = weak_idx.and_then(|idx| last_clobber_for_exit(&analysis, body, idx));
+        let mut missing = Spans::default();
+        for &(lo, hi) in &rule.required_zero_ranges {
+            for (m_lo, m_hi) in common_spans.missing_in(lo, hi) {
+                missing.add(m_lo, m_hi);
+            }
+        }
+        let passed = analysis.settled && !analysis.exits.is_empty() && missing.is_empty();
+        let coverage = build_wipe_coverage(
+            target,
+            &common_spans,
+            None,
+            &rule.required_zero_ranges,
+            passed,
+            weakest_exit,
+            last_clobber,
+        );
+        let req_text = format_intervals(&rule.required_zero_ranges);
+        let summary = if passed {
+            format!(
+                "all required zero ranges of {target} proven zero on every path that returns ({req_text})"
+            )
+        } else {
+            format!(
+                "missing required zero intervals of {target}: {} (required {req_text})",
+                format_intervals(&missing.0)
+            )
+        };
+        if !passed {
+            outcome.findings.push(Finding {
+                symbol: shown.to_owned(),
+                rule: "required_zero_ranges",
+                at: start.to_owned(),
+                instruction: format!("(whole body, {} instructions)", body.insns.len()),
+                detail: summary.clone(),
+                source_file,
+                source_line,
+            });
+        }
+        outcome.checks.push(Check {
+            rule: "required_zero_ranges",
+            passed,
+            summary,
+            observed,
+            wipe_coverage: Some(coverage),
+        });
+    }
+}
+
+// ---------------------------------------------------------------- fixed_addresses
+
+/// Checks `rule.fixed_addresses` on `body`: every reachable memory load and
+/// store must resolve on the converged fixed-point state to a tracked entry
+/// argument pointer + constant offset, the tracked stack pointer + constant
+/// offset, or a fixed PC/RIP-relative/static symbol address.
+#[allow(
+    clippy::too_many_lines,
+    reason = "checking x86-64 and AArch64 memory operands on converged states reads best together"
+)]
+pub(super) fn check_fixed_addresses(
+    arch: Arch,
+    format: Format,
+    body: &Body,
+    rule: &SymbolRule,
+    shown: &str,
+    start: &str,
+    outcome: &mut Outcome,
+) {
+    let ctx = Ctx { arch, format, rule };
+    let analysis = analyze(&ctx, body, None);
+    let before = outcome.findings.len();
+    let (source_file, source_line) = body_source(body);
+
+    if !analysis.settled {
+        outcome.findings.push(Finding {
+            symbol: shown.to_owned(),
+            rule: "fixed_addresses",
+            at: start.to_owned(),
+            instruction: format!("(whole body, {} instructions)", body.insns.len()),
+            detail: "address data-flow analysis did not settle within step limit; failing closed"
+                .to_owned(),
+            source_file,
+            source_line,
+        });
+        outcome.checks.push(Check {
+            rule: "fixed_addresses",
+            passed: false,
+            summary: "address analysis did not settle; failed closed".to_owned(),
+            observed: Vec::new(),
+            wipe_coverage: None,
+        });
+        return;
+    }
+
+    let mut mem_ops = 0_usize;
+    let mut fixed_notes = Vec::new();
+    for (idx, insn) in body.insns.iter().enumerate() {
+        let Some(st) = analysis.input.get(idx).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut fail = |detail: String| {
+            outcome
+                .findings
+                .push(finding(shown, "fixed_addresses", insn, detail));
+        };
+        match arch {
+            Arch::X86_64 => {
+                x86_check_fixed_insn(insn, st, &mut mem_ops, &mut fixed_notes, &mut fail);
+            }
+            Arch::Aarch64 => {
+                a64_check_fixed_insn(insn, st, &mut mem_ops, &mut fixed_notes, &mut fail);
+            }
+        }
+    }
+
+    let found = outcome.findings.len().saturating_sub(before);
+    let summary = if found == 0 {
+        format!(
+            "0 non-fixed memory accesses across {mem_ops} memory operation(s) in {} instructions",
+            body.insns.len()
+        )
+    } else {
+        format!(
+            "{found} non-fixed or untracked memory access(es) across {mem_ops} memory operation(s) in {} instructions",
+            body.insns.len()
+        )
+    };
     outcome.checks.push(Check {
-        rule: "min_wipe_bytes",
-        passed,
+        rule: "fixed_addresses",
+        passed: found == 0,
         summary,
-        observed: floor.observed,
+        observed: fixed_notes,
+        wipe_coverage: None,
     });
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "handles x86-64 string, stack, control, and general memory operands together"
+)]
+fn x86_check_fixed_insn(
+    insn: &Insn,
+    st: &State,
+    mem_ops: &mut usize,
+    _notes: &mut Vec<String>,
+    fail: &mut impl FnMut(String),
+) {
+    let m = base_mnemonic(&insn.mnemonic);
+    if m.starts_with("nop") || m == "fnop" || m.starts_with("lea") || m.starts_with("endbr") {
+        return;
+    }
+    if matches!(m, "xlat" | "xlatb")
+        || m.starts_with("vgather")
+        || m.starts_with("vpgather")
+        || m.starts_with("vscatter")
+        || m.starts_with("vpscatter")
+    {
+        *mem_ops = mem_ops.saturating_add(1);
+        fail(format!(
+            "table-lookup or gather/scatter instruction `{m}` uses data-dependent memory addresses"
+        ));
+        return;
+    }
+
+    let ops: Vec<&str> = split_operands(&insn.operands)
+        .into_iter()
+        .map(|op| op.split(" {").next().unwrap_or(op).trim())
+        .collect();
+
+    // String instructions access (%rdi) and/or (%rsi).
+    let is_string = x86_stos_accumulator(m).is_some()
+        || (["movs", "cmps", "scas", "lods", "ins", "outs"]
+            .iter()
+            .any(|stem| x86_suffix_width(m, stem).is_some())
+            && !ops.iter().any(|op| op.starts_with("%xmm")));
+    if is_string {
+        *mem_ops = mem_ops.saturating_add(1);
+        let cond_rep = ["repe ", "repz ", "repne ", "repnz "]
+            .iter()
+            .any(|p| insn.mnemonic.starts_with(p));
+        let repeated = insn.mnemonic.starts_with("rep");
+        if cond_rep {
+            fail(
+                "conditional-repeat string instruction accesses a data-dependent address range"
+                    .to_owned(),
+            );
+            return;
+        }
+        if repeated && (st.backward || !matches!(st.regs.get("%rcx"), Some(Val::Const(_)))) {
+            fail(
+                "repeated string instruction lacks a proven constant count or forward direction"
+                    .to_owned(),
+            );
+            return;
+        }
+        let reads_rsi = m.starts_with("movs") || m.starts_with("lods") || m.starts_with("cmps");
+        let accesses_rdi = m.starts_with("stos")
+            || m.starts_with("movs")
+            || m.starts_with("scas")
+            || m.starts_with("cmps");
+        if reads_rsi && !matches!(x86_addr(st, "(%rsi)"), Addr::At(..)) {
+            fail(
+                "string source address `(%rsi)` does not resolve to a fixed tracked pointer"
+                    .to_owned(),
+            );
+        }
+        if accesses_rdi && !matches!(x86_addr(st, "(%rdi)"), Addr::At(..)) {
+            fail(
+                "string destination address `(%rdi)` does not resolve to a fixed tracked pointer"
+                    .to_owned(),
+            );
+        }
+        return;
+    }
+
+    // Stack operations implicitly read or write (%rsp).
+    let is_stack_op = x86_suffix_width(m, "push").is_some()
+        || x86_suffix_width(m, "pop").is_some()
+        || matches!(
+            m,
+            "push"
+                | "pop"
+                | "pushf"
+                | "pushfq"
+                | "popf"
+                | "popfq"
+                | "leave"
+                | "leaveq"
+                | "enter"
+                | "enterq"
+        );
+    if is_stack_op {
+        *mem_ops = mem_ops.saturating_add(1);
+        if st.sp_offset(X86_SP).is_none() {
+            fail("stack memory access with an untracked stack pointer".to_owned());
+        }
+        for op in &ops {
+            if x86_is_memory(op) {
+                *mem_ops = mem_ops.saturating_add(1);
+                if !matches!(x86_addr(st, op), Addr::At(..)) {
+                    fail(format!(
+                        "memory operand `{op}` does not resolve to a tracked argument, stack or static address plus a constant offset"
+                    ));
+                }
+            }
+        }
+        return;
+    }
+
+    // Control transfers: direct targets are code labels, not data memory accesses.
+    if takes_code_target(Arch::X86_64, &insn.mnemonic) {
+        if let Some(through) = insn.operands.strip_prefix('*') {
+            let through = through.trim();
+            if x86_is_memory(through) {
+                *mem_ops = mem_ops.saturating_add(1);
+                if !matches!(x86_addr(st, through), Addr::At(..)) {
+                    fail(format!(
+                        "indirect branch/call memory operand `{through}` does not resolve to a fixed static/GOT address"
+                    ));
+                }
+            } else if branch_kind(Arch::X86_64, insn) == Some(BranchKind::IndirectJump) {
+                fail(
+                    "unresolved indirect jump prevents proving all memory accesses have fixed addresses"
+                        .to_owned(),
+                );
+            }
+        }
+        return;
+    }
+
+    for op in &ops {
+        if x86_is_memory(op) {
+            *mem_ops = mem_ops.saturating_add(1);
+            if !matches!(x86_addr(st, op), Addr::At(..)) {
+                fail(format!(
+                    "memory operand `{op}` does not resolve to a tracked argument, stack or static address plus a constant offset"
+                ));
+            }
+        }
+    }
+}
+
+fn a64_check_fixed_insn(
+    insn: &Insn,
+    st: &State,
+    mem_ops: &mut usize,
+    _notes: &mut Vec<String>,
+    fail: &mut impl FnMut(String),
+) {
+    let m = base_mnemonic(&insn.mnemonic);
+    let ops = split_operands(&insn.operands);
+
+    if branch_kind(Arch::Aarch64, insn) == Some(BranchKind::IndirectJump) {
+        fail(
+            "unresolved indirect jump prevents proving all memory accesses have fixed addresses"
+                .to_owned(),
+        );
+        return;
+    }
+
+    if m == "dc" && ops.first().copied() == Some("zva") {
+        *mem_ops = mem_ops.saturating_add(1);
+        let addr_ok = ops
+            .get(1)
+            .and_then(|reg| a64_read(st, reg))
+            .is_some_and(|val| matches!(val, Val::Ptr(..)));
+        if !addr_ok {
+            fail("`dc zva` target address does not resolve to a tracked pointer".to_owned());
+        }
+        return;
+    }
+
+    if let Some(mem_idx) = ops.iter().position(|op| op.starts_with('[')) {
+        *mem_ops = mem_ops.saturating_add(1);
+        let mem = ops.get(mem_idx).copied().unwrap_or("");
+        let post = ops.get(mem_idx.saturating_add(1)).copied();
+        let (addr, _) = a64_addr(st, mem, post);
+        if !matches!(addr, Addr::At(..)) {
+            fail(format!(
+                "memory operand `{mem}` does not resolve to a tracked argument, stack or static address plus a constant offset"
+            ));
+        }
+        return;
+    }
+
+    // PC-relative literal loads (e.g. `ldr x8, .LCPI0_0` or `ldr q0, 0x1040`)
+    // have no `[` operand and always read a fixed PC-relative address.
+    if matches!(m, "ldr" | "ldrsw" | "prfm") && ops.len() == 2 {
+        *mem_ops = mem_ops.saturating_add(1);
+    }
 }
 
 // ---------------------------------------------------------------- x86-64
@@ -743,7 +1417,7 @@ fn x86_zero(st: &State, operand: &str, width: u64) -> bool {
     }
 }
 
-fn x86_write(st: &mut State, reg: &str, val: Option<Val>, log: &mut Vec<String>) {
+fn x86_write(st: &mut State, reg: &str, val: Option<Val>, log: &mut Vec<LogEntry>) {
     if let Some((key, width, high)) = x86_gpr(reg) {
         let val = match (width, val) {
             (8, val) => val,
@@ -775,6 +1449,16 @@ fn x86_write(st: &mut State, reg: &str, val: Option<Val>, log: &mut Vec<String>)
 
 /// Where a memory operand points.
 fn x86_addr(st: &State, operand: &str) -> Addr {
+    // Fixed TLS slot with a constant displacement (such as stack canary `%fs:0x28`).
+    if let Some(rest) = operand
+        .strip_prefix("%fs:")
+        .or_else(|| operand.strip_prefix("%gs:"))
+    {
+        if !rest.contains('(') && number(rest).is_some() {
+            return Addr::At(Base::Static, 0);
+        }
+        return Addr::Unknown;
+    }
     let operand = ["%es:", "%ds:", "%ss:", "%cs:"]
         .iter()
         .find_map(|seg| operand.strip_prefix(seg))
@@ -783,23 +1467,38 @@ fn x86_addr(st: &State, operand: &str) -> Addr {
         if operand.contains(':') {
             return None;
         }
-        let open = operand.find('(')?;
-        let disp = operand.get(..open)?;
-        let disp = if disp.is_empty() { 0 } else { number(disp)? };
-        let inner = operand.get(open.saturating_add(1)..)?.strip_suffix(')')?;
-        let mut parts = inner.split(',').map(str::trim);
-        let Some(Val::Ptr(base, off)) = st.regs.get(parts.next()?) else {
-            return None;
+        let Some(open) = operand.find('(') else {
+            // Bare absolute static symbol or constant address without register indexing.
+            return (!operand.is_empty()
+                && !operand.starts_with('%')
+                && !operand.starts_with('$')
+                && !operand.contains(','))
+            .then_some(Addr::At(Base::Static, 0));
         };
-        let mut off = off.checked_add(disp)?;
+        let disp = operand.get(..open)?;
+        let inner = operand.get(open.saturating_add(1)..)?.strip_suffix(')')?;
+        if matches!(inner.trim(), "%rip" | "%eip") {
+            return Some(Addr::At(Base::Static, 0));
+        }
+        let disp = if disp.is_empty() { 0 } else { number(disp)? };
+        let mut parts = inner.split(',').map(str::trim);
+        let base_reg = parts.next()?;
+        let (base, mut off) = match st.regs.get(base_reg) {
+            Some(Val::Ptr(base, off)) => (*base, off.checked_add(disp)?),
+            Some(Val::Sym(_)) => (Base::Static, disp),
+            _ => return None,
+        };
         if let Some(index) = parts.next().filter(|p| !p.is_empty()) {
             let scale = parts.next().map_or(Some(1), number)?;
-            let Some(Val::Const(c)) = st.regs.get(index) else {
+            let Some(Val::Const(c)) = x86_read(st, index) else {
                 return None;
             };
             off = off.checked_add(c.cast_signed().checked_mul(scale)?)?;
         }
-        Some(Addr::At(*base, off))
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Addr::At(base, off))
     })();
     parsed.unwrap_or(Addr::Unknown)
 }
@@ -845,7 +1544,7 @@ fn x86_forget_all(st: &mut State) {
     clippy::too_many_lines,
     reason = "one arm per instruction family reads best in one place"
 )]
-fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec<String>) {
+fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec<LogEntry>) {
     let m = base_mnemonic(&insn.mnemonic);
     let repeated = insn.mnemonic.starts_with("rep");
     // An AVX-512 mask (`{%k1}`, `{z}`) writes only some lanes.
@@ -1033,7 +1732,7 @@ fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
             };
             let zero = width.is_some() && x86_zero(st, src, needed);
             if zero && masked {
-                log.push("masked zero store not counted".to_owned());
+                log.push(LogEntry::note("masked zero store not counted"));
             } else {
                 st.store(x86_addr(st, dst), width, zero, log);
             }
@@ -1210,6 +1909,19 @@ fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
 
 // ---------------------------------------------------------------- AArch64
 
+fn is_a64_static_reloc(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with(":lo12:")
+        || text.starts_with(":got_lo12:")
+        || text.starts_with(":got:")
+        || text.contains(":lo12:")
+        || text.contains(":got_lo12:")
+        || text.ends_with("@pageoff")
+        || text.ends_with("@gotpageoff")
+        || text.ends_with("@page")
+        || text.ends_with("@gotpage")
+}
+
 /// `g<n>` for `x<n>`/`w<n>`, `sp` for the stack pointer, `v<n>` for every
 /// view of vector register `n`.
 fn a64_key(reg: &str) -> Option<String> {
@@ -1266,7 +1978,7 @@ fn a64_zero(st: &State, operand: &str) -> bool {
     matches!(a64_read(st, operand), Some(Val::Const(0) | Val::Zeros(_)))
 }
 
-fn a64_write(st: &mut State, reg: &str, val: Option<Val>, log: &mut Vec<String>) {
+fn a64_write(st: &mut State, reg: &str, val: Option<Val>, log: &mut Vec<LogEntry>) {
     let Some(key) = a64_key(reg) else {
         return;
     };
@@ -1302,10 +2014,19 @@ fn a64_addr(st: &State, mem: &str, post: Option<&str>) -> (Addr, Option<(String,
     let Some(base_reg) = parts.first().copied() else {
         return (Addr::Unknown, None);
     };
-    let base_val = a64_read(st, base_reg);
+    let base_val = match a64_read(st, base_reg) {
+        Some(Val::Sym(_)) => Some(Val::Ptr(Base::Static, 0)),
+        other => other,
+    };
     let index = match parts.get(1..).unwrap_or_default() {
         [] => Some(0),
         [imm] if imm.starts_with('#') => number(imm),
+        [reloc]
+            if is_a64_static_reloc(reloc)
+                && matches!(base_val, Some(Val::Ptr(Base::Static, _))) =>
+        {
+            Some(0)
+        }
         [reg, rest @ ..] => {
             let shift = match rest {
                 [] => Some(0),
@@ -1327,7 +2048,16 @@ fn a64_addr(st: &State, mem: &str, post: Option<&str>) -> (Addr, Option<(String,
             }
         }
     };
-    let post_by = post.map(number);
+    let post_by = post.map(|p| {
+        if p.starts_with('#') {
+            number(p)
+        } else {
+            match a64_read(st, p) {
+                Some(Val::Const(c)) => Some(c.cast_signed()),
+                _ => None,
+            }
+        }
+    });
     let addr = match (&base_val, index, post_by) {
         (Some(Val::Ptr(b, o)), Some(i), None) => o.checked_add(i).map(|o| Addr::At(*b, o)),
         (Some(Val::Ptr(b, o)), Some(0), Some(_)) => Some(Addr::At(*b, *o)),
@@ -1356,7 +2086,7 @@ const A64_ATOMICS: &[&str] = &[
     clippy::too_many_lines,
     reason = "one arm per instruction family reads best in one place"
 )]
-fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec<String>) {
+fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec<LogEntry>) {
     let m = base_mnemonic(&insn.mnemonic);
     let ops = split_operands(&insn.operands);
     let mem_at = ops.iter().position(|op| op.starts_with('['));
@@ -1393,7 +2123,9 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
     }
 
     if m == "dc" && ops.first().copied() == Some("zva") {
-        log.push("`dc zva` not counted: the block size is not shown".to_owned());
+        log.push(LogEntry::note(
+            "`dc zva` not counted: the block size is not shown",
+        ));
         return;
     }
 
@@ -1442,6 +2174,7 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
     let plain = ops.len() == 3 || (ops.len() == 4 && lsl12);
     let val = match m {
         _ if lane => None,
+        "adrp" | "adr" => Some(Val::Ptr(Base::Static, 0)),
         "mov" | "movz" if ops.len() == 2 => second.and_then(|s| a64_read(st, s)),
         "movz" if ops.len() == 3 => match (second.and_then(number), third) {
             (Some(n), Some(shift)) => shift
@@ -1466,17 +2199,25 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
             third.and_then(|s| a64_read(st, s))
         }
         "add" | "adds" | "sub" | "subs" if plain => {
-            let by = third.and_then(|s| match a64_read(st, s) {
-                Some(Val::Const(c)) => Some(c.cast_signed()),
-                _ => None,
-            });
-            let by = by.and_then(|b| if lsl12 { b.checked_mul(4096) } else { Some(b) });
-            let by = if m.starts_with("sub") {
-                by.and_then(i64::checked_neg)
+            let base_val = second.and_then(|s| a64_read(st, s));
+            if m == "add"
+                && third.is_some_and(is_a64_static_reloc)
+                && matches!(base_val, Some(Val::Ptr(Base::Static, _)))
+            {
+                base_val
             } else {
-                by
-            };
-            by.and_then(|b| offset(second.and_then(|s| a64_read(st, s)).as_ref(), b))
+                let by = third.and_then(|s| match a64_read(st, s) {
+                    Some(Val::Const(c)) => Some(c.cast_signed()),
+                    _ => None,
+                });
+                let by = by.and_then(|b| if lsl12 { b.checked_mul(4096) } else { Some(b) });
+                let by = if m.starts_with("sub") {
+                    by.and_then(i64::checked_neg)
+                } else {
+                    by
+                };
+                by.and_then(|b| offset(base_val.as_ref(), b))
+            }
         }
         "and" if ops.len() == 3 => {
             match (second.and_then(|s| a64_read(st, s)), third.and_then(number)) {
@@ -1531,6 +2272,7 @@ mod tests {
         let mut t = Spans::default();
         t.add(2, 30);
         assert_eq!(s.intersect(&t).0, [(2, 4), (26, 30)]);
+        assert_eq!(s.missing_in(0, 32), [(4, 26)]);
     }
 
     #[test]

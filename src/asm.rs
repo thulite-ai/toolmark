@@ -293,6 +293,64 @@ fn close(arch: Arch, file: &str, open: Open, out: &mut Vec<AsmFunction>) {
     });
 }
 
+/// Parses a quoted assembly string starting at `"` and returns the unescaped
+/// text plus the remaining slice after the closing quote.
+fn parse_asm_quoted(text: &str) -> Option<(String, &str)> {
+    let rest = text.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '"' => return Some((out, rest.get(idx.saturating_add(1)..).unwrap_or(""))),
+            '\\' => match chars.next() {
+                Some((_, '"')) => out.push('"'),
+                Some((_, '\\')) => out.push('\\'),
+                Some((_, 'n')) => out.push('\n'),
+                Some((_, 't')) => out.push('\t'),
+                Some((_, other)) => out.push(other),
+                None => return None,
+            },
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+/// Parses `.file <id> "<path>"` or `.file <id> "<dir>" "<name>" [md5 ...]`.
+fn parse_file_directive(code: &str) -> Option<(u32, String)> {
+    let rest = code.strip_prefix(".file")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let id_end = rest.find(char::is_whitespace)?;
+    let id: u32 = rest.get(..id_end)?.parse().ok()?;
+    let after_id = rest.get(id_end..)?.trim_start();
+    let (first, after_first) = parse_asm_quoted(after_id)?;
+    let path = if let Some((second, _)) = parse_asm_quoted(after_first) {
+        if first.is_empty() || second.starts_with('/') {
+            second
+        } else {
+            format!("{}/{second}", first.trim_end_matches('/'))
+        }
+    } else {
+        first
+    };
+    (!path.is_empty()).then_some((id, path))
+}
+
+/// Parses `.loc <file_id> <line> [...]`. Line 0 clears the source location.
+fn parse_loc_directive(code: &str) -> Option<(u32, u32)> {
+    let rest = code.strip_prefix(".loc")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut words = rest.split_whitespace();
+    let file_id = words.next()?.parse::<u32>().ok()?;
+    let line = words.next()?.parse::<u32>().ok()?;
+    Some((file_id, line))
+}
+
 /// Reads every function in the text of one assembly file. `file` is the name
 /// to show in locations.
 #[must_use]
@@ -305,6 +363,8 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
     let mut current: Option<Open> = None;
     let mut in_code = true;
     let mut objects: BTreeSet<String> = BTreeSet::new();
+    let mut source_files: BTreeMap<u32, String> = BTreeMap::new();
+    let mut current_loc: Option<(String, u32)> = None;
 
     for (zero_idx, raw_line) in text.lines().enumerate() {
         let line_no = zero_idx.saturating_add(1);
@@ -341,10 +401,25 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
 
         for part in split_statements(arch, code) {
             let code = part.as_str();
+            if let Some((id, path)) = parse_file_directive(code) {
+                source_files.insert(id, path);
+                continue;
+            }
+            if let Some((file_id, src_line)) = parse_loc_directive(code) {
+                current_loc = if src_line == 0 {
+                    None
+                } else {
+                    source_files
+                        .get(&file_id)
+                        .map(|path| (path.clone(), src_line))
+                };
+                continue;
+            }
             if let Some(is_code) = section_is_code(code) {
                 if let Some(open) = current.take() {
                     close(arch, file, open, &mut out);
                 }
+                current_loc = None;
                 in_code = is_code;
                 continue;
             }
@@ -358,6 +433,7 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
                             close(arch, file, open, &mut out);
                         }
                         objects.remove(symbol);
+                        current_loc = None;
                         current = Some(Open::new(symbol, line_no, true));
                     } else {
                         objects.insert(symbol.to_owned());
@@ -373,6 +449,7 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
                 {
                     open.end_line = line_no;
                     close(arch, file, open, &mut out);
+                    current_loc = None;
                 }
                 continue;
             }
@@ -399,11 +476,13 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
                         if let Some(open) = current.take() {
                             close(arch, file, open, &mut out);
                         }
+                        current_loc = None;
                         if in_code && !objects.contains(label) {
                             current = Some(Open::new(label, line_no, false));
                         }
                     }
                     None => {
+                        current_loc = None;
                         if in_code && !local && !objects.contains(label) {
                             current = Some(Open::new(label, line_no, false));
                         }
@@ -427,9 +506,13 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
                 }
                 continue;
             }
-            if let Some((insn, raw)) =
+            if let Some((mut insn, raw)) =
                 parse_instruction(arch, format!("{file}:{line_no}"), statement)
             {
+                if let Some((src_file, src_line)) = &current_loc {
+                    insn.source_file = Some(src_file.clone());
+                    insn.source_line = Some(*src_line);
+                }
                 open.insns.push(insn);
                 open.raw_operands.push(raw);
             }
@@ -593,5 +676,32 @@ _table:\n\
         let mnemonics: Vec<&str> = body.insns.iter().map(|i| i.mnemonic.as_str()).collect();
         assert_eq!(mnemonics, ["nop", "divq", "rep stosq", "retq"]);
         assert_eq!(body.barriers, 0);
+    }
+
+    #[test]
+    fn parses_file_and_loc_source_locations() {
+        let text = "\t.file\t\"unit.rs\"\n\
+\t.file\t1 \"src/crypto\" \"sbox.rs\"\n\
+\t.file\t2 \"src/util.rs\"\n\
+\t.text\n\
+\t.type\tlookup,@function\n\
+lookup:\n\
+\t.loc\t1 14 5 prologue_end\n\
+\tmovzbl\t(%rsi,%rax,1), %eax\n\
+\t.loc\t1 0 5 is_stmt 0\n\
+\tnop\n\
+\t.loc\t2 99 1\n\
+\tretq\n\
+\t.size\tlookup, .-lookup\n";
+        let functions = parse(Arch::X86_64, Format::Elf, "sbox.s", text);
+        assert_eq!(functions.len(), 1);
+        let insns = &functions[0].body.insns;
+        assert_eq!(insns.len(), 3);
+        assert_eq!(insns[0].source_file.as_deref(), Some("src/crypto/sbox.rs"));
+        assert_eq!(insns[0].source_line, Some(14));
+        assert_eq!(insns[1].source_file, None);
+        assert_eq!(insns[1].source_line, None);
+        assert_eq!(insns[2].source_file.as_deref(), Some("src/util.rs"));
+        assert_eq!(insns[2].source_line, Some(99));
     }
 }

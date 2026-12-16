@@ -1,0 +1,150 @@
+
+x86_64-unknown-linux-gnu.o:	file format elf64-x86-64
+
+Disassembly of section .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run:
+
+0000000000000000 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run>:
+       0: 53                           	pushq	%rbx
+       1: 48 81 ec 80 00 00 00         	subq	$0x80, %rsp
+       8: c6 44 24 0f 2a               	movb	$0x2a, 0xf(%rsp)
+       d: 48 8d 44 24 0f               	leaq	0xf(%rsp), %rax
+      12: 48 8b 05 00 00 00 00         	movq	(%rip), %rax            # 0x19 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x19>
+		0000000000000015:  R_X86_64_GOTPCREL	DEMO_SBOX-0x4
+      19: 48 89 44 24 20               	movq	%rax, 0x20(%rsp)
+      1e: 48 8d 44 24 20               	leaq	0x20(%rsp), %rax
+      23: 48 8b 74 24 20               	movq	0x20(%rsp), %rsi
+      28: 0f b6 7c 24 0f               	movzbl	0xf(%rsp), %edi
+      2d: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x33 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x33>
+		000000000000002f:  R_X86_64_GOTPCREL	sbox_table_lookup-0x4
+      33: 88 44 24 10                  	movb	%al, 0x10(%rsp)
+      37: 48 8d 44 24 10               	leaq	0x10(%rsp), %rax
+      3c: 0f b6 7c 24 0f               	movzbl	0xf(%rsp), %edi
+      41: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x47 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x47>
+		0000000000000043:  R_X86_64_GOTPCREL	sbox_static_lookup-0x4
+      47: 88 44 24 20                  	movb	%al, 0x20(%rsp)
+      4b: 48 8d 44 24 20               	leaq	0x20(%rsp), %rax
+      50: 0f b6 7c 24 0f               	movzbl	0xf(%rsp), %edi
+      55: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x5b <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x5b>
+		0000000000000057:  R_X86_64_GOTPCREL	sbox_bitsliced-0x4
+      5b: 88 44 24 20                  	movb	%al, 0x20(%rsp)
+      5f: 48 8d 44 24 20               	leaq	0x20(%rsp), %rax
+      64: c7 44 24 1c 11 22 33 44      	movl	$0x44332211, 0x1c(%rsp) # imm = 0x44332211
+      6c: 48 8d 74 24 1c               	leaq	0x1c(%rsp), %rsi
+      71: c6 44 24 20 02               	movb	$0x2, 0x20(%rsp)
+      76: 0f b6 7c 24 20               	movzbl	0x20(%rsp), %edi
+      7b: ff 15 00 00 00 00            	callq	*(%rip)                 # 0x81 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x81>
+		000000000000007d:  R_X86_64_GOTPCREL	sbox_fixed_offsets-0x4
+      81: 88 44 24 20                  	movb	%al, 0x20(%rsp)
+      85: 48 8d 5c 24 20               	leaq	0x20(%rsp), %rbx
+      8a: 0f 28 05 00 00 00 00         	movaps	(%rip), %xmm0           # 0x91 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x91>
+		000000000000008d:  R_X86_64_PC32	.LCPI0_0-0x4
+      91: 0f 11 44 24 30               	movups	%xmm0, 0x30(%rsp)
+      96: 0f 11 44 24 20               	movups	%xmm0, 0x20(%rsp)
+      9b: 0f 11 44 24 50               	movups	%xmm0, 0x50(%rsp)
+      a0: 0f 11 44 24 40               	movups	%xmm0, 0x40(%rsp)
+      a5: 0f 11 44 24 70               	movups	%xmm0, 0x70(%rsp)
+      aa: 0f 11 44 24 60               	movups	%xmm0, 0x60(%rsp)
+      af: 48 89 df                     	movq	%rbx, %rdi
+      b2: ff 15 00 00 00 00            	callq	*(%rip)                 # 0xb8 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0xb8>
+		00000000000000b4:  R_X86_64_GOTPCREL	range_split_wipe-0x4
+      b8: 48 89 5c 24 10               	movq	%rbx, 0x10(%rsp)
+      bd: 48 8d 44 24 10               	leaq	0x10(%rsp), %rax
+      c2: 48 89 df                     	movq	%rbx, %rdi
+      c5: ff 15 00 00 00 00            	callq	*(%rip)                 # 0xcb <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0xcb>
+		00000000000000c7:  R_X86_64_GOTPCREL	range_split_short-0x4
+      cb: 48 89 5c 24 10               	movq	%rbx, 0x10(%rsp)
+      d0: 48 8d 44 24 10               	leaq	0x10(%rsp), %rax
+      d5: 48 81 c4 80 00 00 00         	addq	$0x80, %rsp
+      dc: 5b                           	popq	%rbx
+      dd: c3                           	retq
+
+Disassembly of section .text.range_split_short:
+
+0000000000000000 <range_split_short>:
+       0: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+       7: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+       f: 48 c7 47 10 00 00 00 00      	movq	$0x0, 0x10(%rdi)
+      17: 48 c7 47 18 00 00 00 00      	movq	$0x0, 0x18(%rdi)
+      1f: 48 c7 47 40 00 00 00 00      	movq	$0x0, 0x40(%rdi)
+      27: 48 c7 47 48 00 00 00 00      	movq	$0x0, 0x48(%rdi)
+      2f: 48 c7 47 50 00 00 00 00      	movq	$0x0, 0x50(%rdi)
+      37: c3                           	retq
+
+Disassembly of section .text.range_split_wipe:
+
+0000000000000000 <range_split_wipe>:
+       0: 48 c7 07 00 00 00 00         	movq	$0x0, (%rdi)
+       7: 48 c7 47 08 00 00 00 00      	movq	$0x0, 0x8(%rdi)
+       f: 48 c7 47 10 00 00 00 00      	movq	$0x0, 0x10(%rdi)
+      17: 48 c7 47 18 00 00 00 00      	movq	$0x0, 0x18(%rdi)
+      1f: 48 c7 47 40 00 00 00 00      	movq	$0x0, 0x40(%rdi)
+      27: 48 c7 47 48 00 00 00 00      	movq	$0x0, 0x48(%rdi)
+      2f: 48 c7 47 50 00 00 00 00      	movq	$0x0, 0x50(%rdi)
+      37: 48 c7 47 58 00 00 00 00      	movq	$0x0, 0x58(%rdi)
+      3f: c3                           	retq
+
+Disassembly of section .text.sbox_bitsliced:
+
+0000000000000000 <sbox_bitsliced>:
+       0: 89 f8                        	movl	%edi, %eax
+       2: d0 c0                        	rolb	%al
+       4: 89 f9                        	movl	%edi, %ecx
+       6: c0 c1 02                     	rolb	$0x2, %cl
+       9: 30 c1                        	xorb	%al, %cl
+       b: 40 30 f9                     	xorb	%dil, %cl
+       e: 0f b6 c1                     	movzbl	%cl, %eax
+      11: 8d 04 c0                     	leal	(%rax,%rax,8), %eax
+      14: 8d 0c 40                     	leal	(%rax,%rax,2), %ecx
+      17: 80 f1 63                     	xorb	$0x63, %cl
+      1a: 89 c8                        	movl	%ecx, %eax
+      1c: c0 c0 05                     	rolb	$0x5, %al
+      1f: 30 c8                        	xorb	%cl, %al
+      21: c3                           	retq
+
+Disassembly of section .text.sbox_fixed_offsets:
+
+0000000000000000 <sbox_fixed_offsets>:
+       0: 40 84 ff                     	testb	%dil, %dil
+       3: 0f 94 44 24 fc               	sete	-0x4(%rsp)
+       8: 48 8d 44 24 fc               	leaq	-0x4(%rsp), %rax
+       d: 31 c0                        	xorl	%eax, %eax
+       f: 31 c9                        	xorl	%ecx, %ecx
+      11: 2a 4c 24 fc                  	subb	-0x4(%rsp), %cl
+      15: 40 80 ff 01                  	cmpb	$0x1, %dil
+      19: 0f 94 44 24 fd               	sete	-0x3(%rsp)
+      1e: 48 8d 54 24 fd               	leaq	-0x3(%rsp), %rdx
+      23: 31 d2                        	xorl	%edx, %edx
+      25: 2a 54 24 fd                  	subb	-0x3(%rsp), %dl
+      29: 40 80 ff 02                  	cmpb	$0x2, %dil
+      2d: 0f 94 44 24 fe               	sete	-0x2(%rsp)
+      32: 4c 8d 44 24 fe               	leaq	-0x2(%rsp), %r8
+      37: 45 31 c0                     	xorl	%r8d, %r8d
+      3a: 44 2a 44 24 fe               	subb	-0x2(%rsp), %r8b
+      3f: 40 80 ff 03                  	cmpb	$0x3, %dil
+      43: 0f 94 44 24 ff               	sete	-0x1(%rsp)
+      48: 48 8d 7c 24 ff               	leaq	-0x1(%rsp), %rdi
+      4d: 2a 44 24 ff                  	subb	-0x1(%rsp), %al
+      51: 22 0e                        	andb	(%rsi), %cl
+      53: 22 56 01                     	andb	0x1(%rsi), %dl
+      56: 44 22 46 02                  	andb	0x2(%rsi), %r8b
+      5a: 22 46 03                     	andb	0x3(%rsi), %al
+      5d: 08 ca                        	orb	%cl, %dl
+      5f: 44 08 c0                     	orb	%r8b, %al
+      62: 08 d0                        	orb	%dl, %al
+      64: c3                           	retq
+
+Disassembly of section .text.sbox_static_lookup:
+
+0000000000000000 <sbox_static_lookup>:
+       0: 40 0f b6 c7                  	movzbl	%dil, %eax
+       4: 48 8b 0d 00 00 00 00         	movq	(%rip), %rcx            # 0xb <sbox_static_lookup+0xb>
+		0000000000000007:  R_X86_64_GOTPCREL	DEMO_SBOX-0x4
+       b: 0f b6 04 01                  	movzbl	(%rcx,%rax), %eax
+       f: c3                           	retq
+
+Disassembly of section .text.sbox_table_lookup:
+
+0000000000000000 <sbox_table_lookup>:
+       0: 40 0f b6 c7                  	movzbl	%dil, %eax
+       4: 0f b6 04 06                  	movzbl	(%rsi,%rax), %eax
+       8: c3                           	retq

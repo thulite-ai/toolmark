@@ -2,6 +2,7 @@
 use std::hint::black_box;
 
 mod floors;
+mod sbox;
 
 #[unsafe(no_mangle)]
 #[inline(never)]
@@ -145,4 +146,5 @@ fn main() {
     hmac_partial(&mut state);
     black_box(&state);
     floors::run(true);
+    sbox::run();
 }

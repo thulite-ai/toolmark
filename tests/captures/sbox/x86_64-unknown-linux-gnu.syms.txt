@@ -1,0 +1,21 @@
+
+x86_64-unknown-linux-gnu.o:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 sbox_probes.cda3d1ace73ea4f8-cgu.0
+0000000000000000 l       .rodata.cst16	0000000000000000 .LCPI0_0
+0000000000000000 l    d  .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run	0000000000000000 .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run
+0000000000000000 l    d  .text.range_split_short	0000000000000000 .text.range_split_short
+0000000000000000 l    d  .text.range_split_wipe	0000000000000000 .text.range_split_wipe
+0000000000000000 l    d  .text.sbox_bitsliced	0000000000000000 .text.sbox_bitsliced
+0000000000000000 l    d  .text.sbox_fixed_offsets	0000000000000000 .text.sbox_fixed_offsets
+0000000000000000 l    d  .text.sbox_static_lookup	0000000000000000 .text.sbox_static_lookup
+0000000000000000 l    d  .text.sbox_table_lookup	0000000000000000 .text.sbox_table_lookup
+0000000000000000 g     F .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run	00000000000000de _RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run
+0000000000000000 g     O .rodata.DEMO_SBOX	0000000000000100 DEMO_SBOX
+0000000000000000 g     F .text.sbox_table_lookup	0000000000000009 sbox_table_lookup
+0000000000000000 g     F .text.sbox_static_lookup	0000000000000010 sbox_static_lookup
+0000000000000000 g     F .text.sbox_bitsliced	0000000000000022 sbox_bitsliced
+0000000000000000 g     F .text.sbox_fixed_offsets	0000000000000065 sbox_fixed_offsets
+0000000000000000 g     F .text.range_split_wipe	0000000000000040 range_split_wipe
+0000000000000000 g     F .text.range_split_short	0000000000000038 range_split_short

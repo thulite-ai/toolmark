@@ -1,0 +1,30 @@
+
+aarch64-unknown-none-softfloat.o:	file format elf64-littleaarch64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 sbox_probes.cda3d1ace73ea4f8-cgu.0
+0000000000000000 l    d  .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run	0000000000000000 .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run
+0000000000000000 l       .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run	0000000000000000 $x
+0000000000000000 l    d  .text.range_split_short	0000000000000000 .text.range_split_short
+0000000000000000 l       .text.range_split_short	0000000000000000 $x
+0000000000000000 l    d  .text.range_split_wipe	0000000000000000 .text.range_split_wipe
+0000000000000000 l       .text.range_split_wipe	0000000000000000 $x
+0000000000000000 l    d  .text.sbox_bitsliced	0000000000000000 .text.sbox_bitsliced
+0000000000000000 l       .text.sbox_bitsliced	0000000000000000 $x
+0000000000000000 l    d  .text.sbox_fixed_offsets	0000000000000000 .text.sbox_fixed_offsets
+0000000000000000 l       .text.sbox_fixed_offsets	0000000000000000 $x
+0000000000000000 l    d  .text.sbox_static_lookup	0000000000000000 .text.sbox_static_lookup
+0000000000000000 l       .text.sbox_static_lookup	0000000000000000 $x
+0000000000000000 l    d  .text.sbox_table_lookup	0000000000000000 .text.sbox_table_lookup
+0000000000000000 l       .text.sbox_table_lookup	0000000000000000 $x
+0000000000000000 l       .rodata.DEMO_SBOX	0000000000000000 $d
+0000000000000000 l       .comment	0000000000000000 $d
+0000000000000000 l       .eh_frame	0000000000000000 $d
+0000000000000000 g     F .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run	00000000000000d0 _RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run
+0000000000000000 g     O .rodata.DEMO_SBOX	0000000000000100 DEMO_SBOX
+0000000000000000 g     F .text.sbox_table_lookup	000000000000000c sbox_table_lookup
+0000000000000000 g     F .text.sbox_static_lookup	0000000000000014 sbox_static_lookup
+0000000000000000 g     F .text.sbox_bitsliced	0000000000000038 sbox_bitsliced
+0000000000000000 g     F .text.sbox_fixed_offsets	0000000000000098 sbox_fixed_offsets
+0000000000000000 g     F .text.range_split_wipe	0000000000000024 range_split_wipe
+0000000000000000 g     F .text.range_split_short	0000000000000020 range_split_short

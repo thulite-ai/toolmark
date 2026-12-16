@@ -1,0 +1,106 @@
+name: toolmark
+description: Zero-dependency constant-time, fixed-address, timing-profile, and byte-counted wipe verification gate
+inputs:
+  mode:
+    description: Inspection mode (`linked` or `asm`)
+    required: false
+    default: linked
+  policy:
+    description: Path to the toolmark.toml policy file
+    required: false
+    default: toolmark.toml
+  artifact:
+    description: Artifact path (`linked`) or space-separated assembly paths (`asm`)
+    required: true
+  target:
+    description: Target triple (required for `asm`; optional for `linked`)
+    required: false
+    default: ""
+  format:
+    description: Output format (`text`, `json`, or `sarif`)
+    required: false
+    default: text
+  report-file:
+    description: Optional path to also write the rendered report
+    required: false
+    default: ""
+  evidence-file:
+    description: Optional path to write a thulite-evidence-v1 JSON envelope
+    required: false
+    default: ""
+  explain-wipe:
+    description: Include ASCII byte-coverage maps under wipe checks (`true` or `false`)
+    required: false
+    default: "false"
+  source-lines:
+    description: Pass `--source-lines` in `linked` mode (`true` or `false`)
+    required: false
+    default: "false"
+  compiler-provenance:
+    description: Optional caller-supplied provenance text recorded beside observed digests
+    required: false
+    default: ""
+outputs:
+  exit-code:
+    description: Toolmark exit code (0 = pass, 1 = rule failure, 2 = inspection error)
+    value: ${{ steps.run.outputs.exit-code }}
+  verdict:
+    description: Human-readable verdict (`pass`, `rule_failure`, or `inspection_error`)
+    value: ${{ steps.run.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - name: Build toolmark (zero dependencies)
+      shell: bash
+      run: cargo build --release --locked --offline --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml"
+    - name: Run toolmark
+      id: run
+      shell: bash
+      env:
+        TM_MODE: ${{ inputs.mode }}
+        TM_POLICY: ${{ inputs.policy }}
+        TM_ARTIFACT: ${{ inputs.artifact }}
+        TM_TARGET: ${{ inputs.target }}
+        TM_FORMAT: ${{ inputs.format }}
+        TM_REPORT: ${{ inputs.report-file }}
+        TM_EVIDENCE: ${{ inputs.evidence-file }}
+        TM_EXPLAIN: ${{ inputs.explain-wipe }}
+        TM_SOURCE_LINES: ${{ inputs.source-lines }}
+        TM_PROVENANCE: ${{ inputs.compiler-provenance }}
+      run: |
+        set +e
+        args=("${TM_MODE}" --policy "${TM_POLICY}" --format "${TM_FORMAT}")
+        if [ -n "${TM_TARGET}" ]; then
+          args+=(--target "${TM_TARGET}")
+        fi
+        if [ -n "${TM_REPORT}" ]; then
+          args+=(--report "${TM_REPORT}")
+        fi
+        if [ -n "${TM_EVIDENCE}" ]; then
+          args+=(--evidence "${TM_EVIDENCE}")
+        fi
+        if [ "${TM_EXPLAIN}" = "true" ]; then
+          args+=(--explain-wipe)
+        fi
+        if [ "${TM_SOURCE_LINES}" = "true" ]; then
+          args+=(--source-lines)
+        fi
+        if [ -n "${TM_PROVENANCE}" ]; then
+          args+=(--compiler-provenance "${TM_PROVENANCE}")
+        fi
+        if [ "${TM_MODE}" = "asm" ]; then
+          # shellcheck disable=SC2206
+          inputs=(${TM_ARTIFACT})
+          args+=(-- "${inputs[@]}")
+        else
+          args+=(-- "${TM_ARTIFACT}")
+        fi
+        "${GITHUB_ACTION_PATH}/target/release/toolmark" "${args[@]}"
+        code=$?
+        echo "exit-code=${code}" >> "${GITHUB_OUTPUT}"
+        case "${code}" in
+          0) echo "verdict=pass" >> "${GITHUB_OUTPUT}" ;;
+          1) echo "verdict=rule_failure" >> "${GITHUB_OUTPUT}" ;;
+          *) echo "verdict=inspection_error" >> "${GITHUB_OUTPUT}" ;;
+        esac
+        exit "${code}"

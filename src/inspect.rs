@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::asm;
 use crate::demangle::{display, spellings};
-use crate::model::{Arch, Body, Format, Insn, Mode};
+use crate::model::{Arch, Body, Format, InputKind, Insn, Mode};
 use crate::objdump::{self, Decoded, Range, RangeDump, Symbol};
 use crate::policy::{Policy, Selector, SymbolRule};
 use crate::report::{Input, Report, SymbolReport};
@@ -86,7 +86,7 @@ fn plan(policy: &Policy, candidates: &[Candidate], report: &mut Report) -> Vec<(
             continue;
         }
         applicable = applicable.saturating_add(1);
-        if let Some(problem) = rules::unsupported_in_mode(rule, report.mode) {
+        if let Some(problem) = rules::unsupported_in_run(rule, report.mode, report.arch) {
             report.errors.push(problem);
             continue;
         }
@@ -180,6 +180,7 @@ fn apply(report: &mut Report, format: Format, candidates: &[Candidate], selected
                     shown,
                     raw: candidate.raw.clone(),
                     place: body.place.clone(),
+                    instruction_count: body.insns.len(),
                     checks: outcome.checks,
                 },
                 outcome.findings,
@@ -210,9 +211,17 @@ fn finish(mut report: Report) -> Report {
     report
 }
 
-fn new_report(mode: Mode, target: &str, arch: Arch, policy: &Policy, policy_path: &str) -> Report {
+fn new_report(
+    mode: Mode,
+    input_kind: InputKind,
+    target: &str,
+    arch: Arch,
+    policy: &Policy,
+    policy_path: &str,
+) -> Report {
     Report {
         mode,
+        input_kind,
         target: target.to_owned(),
         arch,
         inputs: Vec::new(),
@@ -249,7 +258,14 @@ pub fn inspect_asm(
 ) -> Result<Report, String> {
     let arch = target_arch(target)?;
     let format = Format::from_triple(target);
-    let mut report = new_report(Mode::Asm, target, arch, policy, policy_path);
+    let mut report = new_report(
+        Mode::Asm,
+        InputKind::Assembly,
+        target,
+        arch,
+        policy,
+        policy_path,
+    );
     report
         .facts
         .push(format!("assembly dialect: {} for {arch}", format.name()));
@@ -344,9 +360,26 @@ pub fn inspect_linked(
     artifact: &Path,
     objdump_path: Option<&Path>,
 ) -> Result<Report, String> {
+    inspect_linked_with_options(policy, policy_path, target, artifact, objdump_path, false)
+}
+
+/// As [`inspect_linked`], with optional `source_lines` correlation via
+/// `llvm-objdump --line-numbers`.
+///
+/// # Errors
+/// As [`inspect_linked`].
+pub fn inspect_linked_with_options(
+    policy: &Policy,
+    policy_path: &str,
+    target: Option<&str>,
+    artifact: &Path,
+    objdump_path: Option<&Path>,
+    source_lines: bool,
+) -> Result<Report, String> {
     let shown_path = artifact.display().to_string();
     let bytes = std::fs::read(artifact)
         .map_err(|error| format!("cannot read the artifact {shown_path}: {error}"))?;
+    let mut input_kind = InputKind::from_artifact_bytes(&bytes);
     let input = Input {
         path: shown_path,
         sha256: sha256::hex_digest(&bytes),
@@ -354,6 +387,9 @@ pub fn inspect_linked(
     drop(bytes);
     let objdump = objdump::find(objdump_path)?;
     let version = objdump::version(&objdump)?;
+    if version.to_ascii_lowercase().contains("replay") {
+        input_kind = InputKind::ReplayedListing;
+    }
     let symbols = objdump::capture(&objdump, &["--syms"], Some(artifact))?;
     // Only dynamically linked files have these; a failure here loses the
     // names of calls through table slots, which can only make a wipe floor
@@ -372,23 +408,29 @@ pub fn inspect_linked(
             "the host of rustc; pass --target to state it",
         ),
     };
+    let disasm_args = if source_lines {
+        objdump::DISASSEMBLE_SOURCE_LINE_ARGS
+    } else {
+        objdump::DISASSEMBLE_ARGS
+    };
     let facts = vec![
         format!("target source: {target_note}"),
         format!("disassembler: {} ({version})", objdump.display()),
         format!(
             "disassembler runs: --syms, --dynamic-reloc ({dynamic_note}), {}",
-            objdump::DISASSEMBLE_ARGS.join(" ")
+            disasm_args.join(" ")
         ),
     ];
-    let mut report = inspect_linked_text(
+    let mut report = inspect_linked_text_with_kind(
         policy,
         policy_path,
         &target,
+        input_kind,
         input,
         facts,
         &symbols,
         &dynamic,
-        |ranges| objdump::disassemble(&objdump, artifact, ranges),
+        |ranges| objdump::disassemble_with_source_lines(&objdump, artifact, ranges, source_lines),
     )?;
     report.disassembler = Some(crate::report::Disassembler {
         tool: objdump.display().to_string(),
@@ -397,10 +439,26 @@ pub fn inspect_linked(
             "--version".to_owned(),
             "--syms".to_owned(),
             "--dynamic-reloc".to_owned(),
-            objdump::DISASSEMBLE_ARGS.join(" "),
+            disasm_args.join(" "),
         ],
     });
     Ok(report)
+}
+
+fn infer_text_input_kind(path: &str, members: usize) -> InputKind {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if members > 1 || matches!(ext.as_deref(), Some("a" | "rlib")) {
+        InputKind::StaticArchive
+    } else if matches!(ext.as_deref(), Some("o" | "obj")) {
+        InputKind::RelocatableObject
+    } else if matches!(ext.as_deref(), Some("so" | "dylib")) {
+        InputKind::SharedLibrary
+    } else {
+        InputKind::ReplayedListing
+    }
 }
 
 /// The linked inspection on text `llvm-objdump` already printed: `symbols`
@@ -412,13 +470,47 @@ pub fn inspect_linked(
 /// As [`inspect_linked`].
 #[allow(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "each argument is one separate input, and the steps from symbol table to report read best in order"
+    reason = "each argument is one separate input"
 )]
 pub fn inspect_linked_text(
     policy: &Policy,
     policy_path: &str,
     target: &str,
+    input: Input,
+    facts: Vec<String>,
+    symbols: &str,
+    dynamic: &str,
+    disassemble: impl FnOnce(&[Range]) -> Result<Vec<RangeDump>, String>,
+) -> Result<Report, String> {
+    let table = objdump::parse_symbol_table(symbols)?;
+    let input_kind = infer_text_input_kind(&input.path, table.members);
+    inspect_linked_text_with_kind(
+        policy,
+        policy_path,
+        target,
+        input_kind,
+        input,
+        facts,
+        symbols,
+        dynamic,
+        disassemble,
+    )
+}
+
+/// As [`inspect_linked_text`], with an explicit [`InputKind`].
+///
+/// # Errors
+/// As [`inspect_linked`].
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "each argument is one separate input, and the steps from symbol table to report read best in order"
+)]
+pub fn inspect_linked_text_with_kind(
+    policy: &Policy,
+    policy_path: &str,
+    target: &str,
+    input_kind: InputKind,
     input: Input,
     facts: Vec<String>,
     symbols: &str,
@@ -451,7 +543,7 @@ pub fn inspect_linked_text(
         ));
     }
 
-    let mut report = new_report(Mode::Linked, target, arch, policy, policy_path);
+    let mut report = new_report(Mode::Linked, input_kind, target, arch, policy, policy_path);
     report.inputs.push(input);
     report.facts.push(format!(
         "file format: {} ({} file or archive member(s))",
@@ -695,6 +787,8 @@ fn convert(arch: Arch, decoded: &Decoded, slots: &BTreeMap<u64, String>) -> Insn
         at: format!("0x{:x}", decoded.address),
         mnemonic: decoded.mnemonic.clone(),
         operands: decoded.operands.clone(),
+        source_file: decoded.source_file.clone(),
+        source_line: decoded.source_line,
         ..Insn::default()
     };
     let branches = rules::takes_code_target(arch, &insn.mnemonic);

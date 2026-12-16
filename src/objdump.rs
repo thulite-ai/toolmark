@@ -219,6 +219,10 @@ pub struct Decoded {
     pub comment_note: Option<String>,
     /// Relocations printed under the instruction: type and symbol.
     pub relocs: Vec<(String, String)>,
+    /// Source file path from `llvm-objdump --line-numbers`, when present.
+    pub source_file: Option<String>,
+    /// 1-based source line number from `llvm-objdump --line-numbers`, when present.
+    pub source_line: Option<u32>,
 }
 
 /// What the disassembly held for one [`Range`].
@@ -313,7 +317,33 @@ fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
         comment_address: leading_address(comment_text),
         comment_note: comment_note.map(str::to_owned),
         relocs: Vec::new(),
+        source_file: None,
+        source_line: None,
     })
+}
+
+/// Parses a `llvm-objdump --line-numbers` source location header such as
+/// `; src/lib.rs:42` (ignoring function-name lines like `; foo():`).
+fn source_line_header(line: &str) -> Option<(String, u32)> {
+    let body = line.strip_prefix("; ")?.trim();
+    if body.ends_with("():") || body.is_empty() {
+        return None;
+    }
+    let (file, line_str) = body.rsplit_once(':')?;
+    let file = file.trim();
+    if file.is_empty() || !line_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line_num = line_str.parse::<u32>().ok()?;
+    (line_num > 0).then(|| (file.to_owned(), line_num))
+}
+
+/// Whether `line` is a symbol label header like `0000000000001000 <sym>:`.
+fn is_symbol_header(line: &str) -> bool {
+    let Some((addr, rest)) = line.split_once(" <") else {
+        return false;
+    };
+    hex(addr).is_some() && rest.ends_with(">:")
 }
 
 /// Parses one relocation line, `<address>:  <TYPE>\t<symbol>[+-addend]`.
@@ -434,6 +464,7 @@ pub fn parse_disassembly(
     let mut member = String::new();
     let mut kind: Option<(Arch, Format)> = None;
     let mut in_section = false;
+    let mut current_source: Option<(String, u32)> = None;
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -451,6 +482,7 @@ pub fn parse_disassembly(
             sweep.active.clear();
             member = name;
             in_section = false;
+            current_source = None;
             kind =
                 Some(classify_format(format).ok_or_else(|| {
                     format!("unsupported file format `{format}` in the disassembly")
@@ -463,13 +495,26 @@ pub fn parse_disassembly(
         {
             sweep.enter_section(&member, section);
             in_section = true;
+            current_source = None;
             continue;
         }
         let Some((arch, format)) = kind else { continue };
         if !in_section || sweep.order.is_empty() {
             continue;
         }
-        if let Some(insn) = instruction_line(line, arch, format) {
+        if is_symbol_header(line) {
+            current_source = None;
+            continue;
+        }
+        if let Some(source) = source_line_header(line) {
+            current_source = Some(source);
+            continue;
+        }
+        if let Some(mut insn) = instruction_line(line, arch, format) {
+            if let Some((src_file, src_line)) = &current_source {
+                insn.source_file = Some(src_file.clone());
+                insn.source_line = Some(*src_line);
+            }
             sweep.flush();
             sweep.pending = Some(insn);
         } else if let Some(reloc) = relocation_line(line)
@@ -600,6 +645,9 @@ pub fn capture(objdump: &Path, args: &[&str], artifact: Option<&Path>) -> Result
 /// The arguments of the disassembly run.
 pub const DISASSEMBLE_ARGS: &[&str] = &["-d", "-r", "-z"];
 
+/// The arguments of the disassembly run when `--source-lines` is enabled.
+pub const DISASSEMBLE_SOURCE_LINE_ARGS: &[&str] = &["-d", "-r", "-z", "--line-numbers"];
+
 /// Runs `llvm-objdump -d -r -z` on `artifact` and keeps the instructions in
 /// `ranges`, reading the listing as it is produced.
 ///
@@ -610,8 +658,27 @@ pub fn disassemble(
     artifact: &Path,
     ranges: &[Range],
 ) -> Result<Vec<RangeDump>, String> {
+    disassemble_with_source_lines(objdump, artifact, ranges, false)
+}
+
+/// Runs `llvm-objdump` on `artifact`, optionally passing `--line-numbers` to
+/// correlate disassembled instructions with debug source `file:line` info.
+///
+/// # Errors
+/// As [`capture`] and [`parse_disassembly`].
+pub fn disassemble_with_source_lines(
+    objdump: &Path,
+    artifact: &Path,
+    ranges: &[Range],
+    source_lines: bool,
+) -> Result<Vec<RangeDump>, String> {
+    let args = if source_lines {
+        DISASSEMBLE_SOURCE_LINE_ARGS
+    } else {
+        DISASSEMBLE_ARGS
+    };
     let mut child = Command::new(objdump)
-        .args(DISASSEMBLE_ARGS)
+        .args(args)
         .arg(artifact)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -902,5 +969,30 @@ Disassembly of section .text.fixture_reduce:\n\n\
                 .unwrap_err()
                 .contains("unsupported")
         );
+    }
+
+    #[test]
+    fn parses_line_numbers_comments_without_affecting_range_coverage() {
+        let text = "\nbin:\tfile format elf64-x86-64\n\nDisassembly of section .text:\n\n\
+0000000000001000 <lookup>:\n\
+; lookup():\n\
+; src/sbox.rs:18\n\
+    1000: 0f b6 04 06                  \tmovzbl\t(%rsi,%rax,1), %eax\n\
+; src/sbox.rs:19\n\
+    1004: c3                           \tretq\n";
+        let ranges = [Range {
+            member: String::new(),
+            section: ".text".into(),
+            start: 0x1000,
+            end: Some(0x1005),
+        }];
+        let dumps = parse_disassembly(text.as_bytes(), &ranges).unwrap();
+        let insns = &dumps[0].insns;
+        assert_eq!(insns.len(), 2);
+        assert_eq!(insns[0].source_file.as_deref(), Some("src/sbox.rs"));
+        assert_eq!(insns[0].source_line, Some(18));
+        assert_eq!(insns[1].source_file.as_deref(), Some("src/sbox.rs"));
+        assert_eq!(insns[1].source_line, Some(19));
+        assert_eq!(dumps[0].problems, [] as [String; 0]);
     }
 }

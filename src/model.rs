@@ -124,6 +124,225 @@ impl Format {
     }
 }
 
+/// The kind of artifact an inspection read.
+///
+/// Distinguishing executables, shared libraries, archives, relocatable
+/// objects, assembly files and replayed listings prevents `linked` mode from
+/// over-claiming final post-LTO executable coverage when given a `.o` file,
+/// `.a` archive, or replayed disassembler text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InputKind {
+    /// A linked executable (ELF `ET_EXEC` or PIE `ET_DYN`, Mach-O `MH_EXECUTE`).
+    Executable,
+    /// A linked shared library (ELF non-PIE `ET_DYN`, Mach-O `MH_DYLIB`/`MH_BUNDLE`).
+    SharedLibrary,
+    /// A static archive (`!<arch>\n` or `!<thin>\n`).
+    StaticArchive,
+    /// A relocatable object file (ELF `ET_REL`, Mach-O `MH_OBJECT`).
+    RelocatableObject,
+    /// Compiler-emitted assembly (`.s`).
+    Assembly,
+    /// Captured disassembler text replayed by a stand-in tool rather than a live binary.
+    ReplayedListing,
+}
+
+impl InputKind {
+    /// The machine-readable name used in reports and JSON.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Executable => "executable",
+            Self::SharedLibrary => "shared_library",
+            Self::StaticArchive => "static_archive",
+            Self::RelocatableObject => "relocatable_object",
+            Self::Assembly => "assembly",
+            Self::ReplayedListing => "replayed_listing",
+        }
+    }
+
+    /// Classifies an artifact given to `linked` mode by inspecting its binary
+    /// header bytes directly (ELF64, Mach-O 64-bit / universal, or `ar` archive).
+    /// Non-binary inputs (such as captured symbol tables passed to a replay
+    /// script) classify as [`Self::ReplayedListing`].
+    #[must_use]
+    pub fn from_artifact_bytes(bytes: &[u8]) -> Self {
+        if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
+            return Self::StaticArchive;
+        }
+        if let Some(kind) = classify_elf64(bytes) {
+            return kind;
+        }
+        if let Some(kind) = classify_macho(bytes) {
+            return kind;
+        }
+        Self::ReplayedListing
+    }
+}
+
+impl fmt::Display for InputKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+fn read_u16(bytes: &[u8], at: usize, le: bool) -> Option<u16> {
+    let slice = bytes.get(at..at.checked_add(2)?)?;
+    let arr = [(*slice.first()?), (*slice.get(1)?)];
+    Some(if le {
+        u16::from_le_bytes(arr)
+    } else {
+        u16::from_be_bytes(arr)
+    })
+}
+
+fn read_u32(bytes: &[u8], at: usize, le: bool) -> Option<u32> {
+    let slice = bytes.get(at..at.checked_add(4)?)?;
+    let arr = [
+        (*slice.first()?),
+        (*slice.get(1)?),
+        (*slice.get(2)?),
+        (*slice.get(3)?),
+    ];
+    Some(if le {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    })
+}
+
+fn read_u64(bytes: &[u8], at: usize, le: bool) -> Option<u64> {
+    let slice = bytes.get(at..at.checked_add(8)?)?;
+    let arr = [
+        (*slice.first()?),
+        (*slice.get(1)?),
+        (*slice.get(2)?),
+        (*slice.get(3)?),
+        (*slice.get(4)?),
+        (*slice.get(5)?),
+        (*slice.get(6)?),
+        (*slice.get(7)?),
+    ];
+    Some(if le {
+        u64::from_le_bytes(arr)
+    } else {
+        u64::from_be_bytes(arr)
+    })
+}
+
+fn classify_elf64(bytes: &[u8]) -> Option<InputKind> {
+    if bytes.get(0..4) != Some(b"\x7fELF".as_slice()) || bytes.get(4) != Some(&2) {
+        return None;
+    }
+    let le = match bytes.get(5)? {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let e_type = read_u16(bytes, 16, le)?;
+    match e_type {
+        2 => Some(InputKind::Executable),
+        3 => {
+            // ET_DYN is either a PIE executable (has PT_INTERP or DF_1_PIE) or
+            // a shared library.
+            if elf64_is_pie(bytes, le) {
+                Some(InputKind::Executable)
+            } else {
+                Some(InputKind::SharedLibrary)
+            }
+        }
+        // ET_REL (1) and any other non-executable/non-DSO ELF types stay conservative.
+        _ => Some(InputKind::RelocatableObject),
+    }
+}
+
+fn elf64_is_pie(bytes: &[u8], le: bool) -> bool {
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    const DT_NULL: u64 = 0;
+    const DT_FLAGS_1: u64 = 0x6fff_fffb;
+    const DF_1_PIE: u64 = 0x0800_0000;
+
+    let Some(phoff) = read_u64(bytes, 32, le).and_then(|v| usize::try_from(v).ok()) else {
+        return false;
+    };
+    let Some(phentsize) = read_u16(bytes, 54, le).map(usize::from) else {
+        return false;
+    };
+    let Some(phnum) = read_u16(bytes, 56, le).map(usize::from) else {
+        return false;
+    };
+    if phentsize < 56 {
+        return false;
+    }
+    for idx in 0..phnum.min(1024) {
+        let Some(off) = idx
+            .checked_mul(phentsize)
+            .and_then(|o| phoff.checked_add(o))
+        else {
+            break;
+        };
+        let Some(p_type) = read_u32(bytes, off, le) else {
+            break;
+        };
+        if p_type == PT_INTERP {
+            return true;
+        }
+        if p_type == PT_DYNAMIC {
+            let dyn_off =
+                read_u64(bytes, off.saturating_add(8), le).and_then(|v| usize::try_from(v).ok());
+            let dyn_sz =
+                read_u64(bytes, off.saturating_add(32), le).and_then(|v| usize::try_from(v).ok());
+            if let (Some(dyn_off), Some(dyn_sz)) = (dyn_off, dyn_sz) {
+                let count = (dyn_sz / 16).min(4096);
+                for entry in 0..count {
+                    let Some(pos) = entry.checked_mul(16).and_then(|o| dyn_off.checked_add(o))
+                    else {
+                        break;
+                    };
+                    let (Some(tag), Some(val)) = (
+                        read_u64(bytes, pos, le),
+                        read_u64(bytes, pos.saturating_add(8), le),
+                    ) else {
+                        break;
+                    };
+                    if tag == DT_NULL {
+                        break;
+                    }
+                    if tag == DT_FLAGS_1 && (val & DF_1_PIE) != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn classify_macho(bytes: &[u8]) -> Option<InputKind> {
+    let magic = bytes.get(0..4)?;
+    let le = match magic {
+        [0xcf, 0xfa, 0xed, 0xfe] => true,
+        [0xfe, 0xed, 0xfa, 0xcf] => false,
+        // Universal (fat) Mach-O: inspect the first architecture slice.
+        [0xca, 0xfe, 0xba, 0xbe] => {
+            let nfat = read_u32(bytes, 4, false)?;
+            if nfat == 0 {
+                return None;
+            }
+            let slice_off = usize::try_from(read_u32(bytes, 16, false)?).ok()?;
+            return classify_macho(bytes.get(slice_off..)?);
+        }
+        _ => return None,
+    };
+    let filetype = read_u32(bytes, 12, le)?;
+    match filetype {
+        2 => Some(InputKind::Executable),
+        6 | 8 => Some(InputKind::SharedLibrary),
+        // MH_OBJECT (1) and other non-linked Mach-O types stay conservative.
+        _ => Some(InputKind::RelocatableObject),
+    }
+}
+
 /// One machine instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Insn {
@@ -147,6 +366,11 @@ pub struct Insn {
     /// The raw name of the symbol whose address this instruction reads from a
     /// table slot (a global offset table entry), when the input names it.
     pub slot_symbol: Option<String>,
+    /// Source file path from `.file`/`.loc` (asm) or `llvm-objdump --line-numbers`
+    /// (linked), when debug line information was present.
+    pub source_file: Option<String>,
+    /// 1-based source line number, when debug line information was present.
+    pub source_line: Option<u32>,
 }
 
 impl Insn {
@@ -181,4 +405,71 @@ pub struct Body {
     pub join_points: BTreeSet<usize>,
     /// Inline-assembly barrier markers seen in the body (assembly mode only).
     pub barriers: usize,
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, reason = "fixed-length test header buffers")]
+mod tests {
+    use super::InputKind;
+
+    #[test]
+    fn classifies_binary_artifact_kinds() {
+        assert_eq!(
+            InputKind::from_artifact_bytes(b"!<arch>\nrest"),
+            InputKind::StaticArchive
+        );
+        assert_eq!(
+            InputKind::from_artifact_bytes(b"!<thin>\nrest"),
+            InputKind::StaticArchive
+        );
+        assert_eq!(
+            InputKind::from_artifact_bytes(b"\nfoo.o:\tfile format elf64-x86-64\n"),
+            InputKind::ReplayedListing
+        );
+
+        let mut elf = vec![0u8; 128];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELF64
+        elf[5] = 1; // little-endian
+        // ET_REL
+        elf[16..18].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(
+            InputKind::from_artifact_bytes(&elf),
+            InputKind::RelocatableObject
+        );
+        // ET_EXEC
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(InputKind::from_artifact_bytes(&elf), InputKind::Executable);
+        // ET_DYN without PT_INTERP / DF_1_PIE -> SharedLibrary
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(
+            InputKind::from_artifact_bytes(&elf),
+            InputKind::SharedLibrary
+        );
+        // ET_DYN with PT_INTERP -> Executable (PIE)
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+        elf[64..68].copy_from_slice(&3u32.to_le_bytes()); // PT_INTERP
+        assert_eq!(InputKind::from_artifact_bytes(&elf), InputKind::Executable);
+
+        // Mach-O 64-bit LE
+        let mut macho = vec![0u8; 32];
+        macho[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        macho[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            InputKind::from_artifact_bytes(&macho),
+            InputKind::RelocatableObject
+        );
+        macho[12..16].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            InputKind::from_artifact_bytes(&macho),
+            InputKind::Executable
+        );
+        macho[12..16].copy_from_slice(&6u32.to_le_bytes());
+        assert_eq!(
+            InputKind::from_artifact_bytes(&macho),
+            InputKind::SharedLibrary
+        );
+    }
 }

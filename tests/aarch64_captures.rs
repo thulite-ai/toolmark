@@ -64,11 +64,12 @@ fn clean_consumer_passes() {
         let run = linked(dir, "clean", target, "fixtures/toolmark.toml");
         run.expect_exit(0)
             .expect_text("mode: linked")
-            .expect_text("claim: linked: this run read the disassembly of the final linked artifact")
+            .expect_text("input kind: replayed_listing")
+            .expect_text("claim: replayed-listing: this run read captured disassembler text")
             .expect_text(&format!("target: {target} (aarch64)"))
             .expect_text(&format!("file format: {format}"))
             .expect_text("checked (linked claims, 7 symbols):")
-            .expect_text("PASS: every rule held on 7 symbol(s) of the linked input. This is a linked-artifact claim only.")
+            .expect_text("PASS: every rule held on 7 symbol(s) of the linked input. This is a replayed-listing claim only.")
             // The volatile wipe: four stores of the zero register, each listed.
             .expect_text("require_wipe: ok: 4 zeroing stores and 0 wipe calls observed; the floor is 4")
             .expect_text(": str xzr, [sp, #0x18]")

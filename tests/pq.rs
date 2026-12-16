@@ -117,3 +117,20 @@ fn byte_floor_regressions() {
             "2048 bytes of arg0 proven zero on every path that returns, below the floor of 4096",
         );
 }
+
+#[test]
+fn sbox_and_required_zero_ranges_live() {
+    probe("release", "fixtures/pq/sbox.toml")
+        .expect_exit(0)
+        .expect_text("input kind: executable")
+        .expect_text("checked (linked claims, 3 symbols)")
+        .expect_text("fixed_addresses: ok:")
+        .expect_text("required_zero_ranges: ok: all required zero ranges of arg0 proven zero");
+
+    probe("release", "fixtures/pq/sbox-regressions.toml")
+        .expect_exit(1)
+        .expect_text("RULE FAILURE: sbox_table_lookup: fixed_addresses:")
+        .expect_text("RULE FAILURE: sbox_static_lookup: fixed_addresses:")
+        .expect_text("RULE FAILURE: range_split_short: required_zero_ranges:")
+        .expect_text("missing required zero intervals of arg0: [88, 96)");
+}

@@ -112,6 +112,61 @@ impl fmt::Display for WipeTarget {
     }
 }
 
+/// Hardware data-independent timing opcode allowlist profile.
+///
+/// Checking against a profile verifies mnemonic allowlist membership only; it
+/// does not prove that runtime CPU mode bits (`PSTATE.DIT`,
+/// `IA32_UARCH_MISC_CTL.DOITM`) are enabled on target hardware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimingProfile {
+    /// Armv8.4-A `FEAT_DIT` (Data Independent Timing) allowlist for AArch64.
+    ArmDit,
+    /// Intel DOIT (`IA32_UARCH_MISC_CTL.DOITM`) allowlist for x86-64.
+    IntelDoit,
+    /// RISC-V `Zkt` (Data Independent Execution Latency) allowlist.
+    RiscvZkt,
+}
+
+impl TimingProfile {
+    /// The profile a policy file names.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "arm-dit" => Some(Self::ArmDit),
+            "intel-doit" => Some(Self::IntelDoit),
+            "riscv-zkt" => Some(Self::RiscvZkt),
+            _ => None,
+        }
+    }
+
+    /// The policy and report name of this profile.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ArmDit => "arm-dit",
+            Self::IntelDoit => "intel-doit",
+            Self::RiscvZkt => "riscv-zkt",
+        }
+    }
+
+    /// The instruction architecture this profile targets, when supported by the
+    /// crate's instruction readers.
+    #[must_use]
+    pub const fn arch(self) -> Option<Arch> {
+        match self {
+            Self::ArmDit => Some(Arch::Aarch64),
+            Self::IntelDoit => Some(Arch::X86_64),
+            Self::RiscvZkt => None,
+        }
+    }
+}
+
+impl fmt::Display for TimingProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// One `[[symbol]]` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
@@ -136,6 +191,13 @@ pub struct SymbolRule {
     pub no_branches: bool,
     /// Require the guarded single-loop shape of a slice comparison.
     pub slice_ct_eq: bool,
+    /// Require every memory load and store address to resolve to a tracked
+    /// entry-argument pointer + constant offset, the tracked stack pointer +
+    /// constant offset, or a fixed PC/RIP-relative static symbol address.
+    pub fixed_addresses: bool,
+    /// Require every instruction mnemonic to belong to a versioned hardware
+    /// data-independent timing allowlist (`arm-dit`, `intel-doit`, `riscv-zkt`).
+    pub timing_profile: Option<TimingProfile>,
     /// With `no_branches`: accept a conditional branch back to an earlier
     /// instruction of the same symbol (the closing branch of a loop).
     pub allow_loop_back_edges: bool,
@@ -152,7 +214,10 @@ pub struct SymbolRule {
     /// Minimum distinct bytes of [`SymbolRule::wipe_target`] proven zero on
     /// every path that returns (0 when not given).
     pub min_wipe_bytes: u32,
-    /// The object `min_wipe_bytes` counts (`arg0` when not given).
+    /// Specific half-open byte intervals `[lo, hi)` of [`SymbolRule::wipe_target`]
+    /// that must be proven zero at every reachable return or tail-call exit.
+    pub required_zero_ranges: Vec<(i64, i64)>,
+    /// The object `min_wipe_bytes` / `required_zero_ranges` counts (`arg0` when not given).
     pub wipe_target: WipeTarget,
     /// Require at least one counted wipe on a reachable cycle.
     pub require_wipe_in_loop: bool,
@@ -281,6 +346,50 @@ fn as_names(entry: &Entry) -> Result<Vec<String>, PolicyError> {
     }
 }
 
+fn as_ranges(entry: &Entry) -> Result<Vec<(i64, i64)>, PolicyError> {
+    let items = as_names(entry)?;
+    if items.is_empty() {
+        return bad(
+            entry.line,
+            format!(
+                "`{}` must list at least one range such as \"0..32\"",
+                entry.key
+            ),
+        );
+    }
+    let mut ranges = Vec::with_capacity(items.len());
+    for item in &items {
+        let trimmed = item.trim();
+        let Some((lo_text, hi_text)) = trimmed.split_once("..") else {
+            return bad(
+                entry.line,
+                format!(
+                    "`{}` range `{item}` must have the form \"lo..hi\" (for example \"0..32\")",
+                    entry.key
+                ),
+            );
+        };
+        let (Ok(lo), Ok(hi)) = (lo_text.trim().parse::<i64>(), hi_text.trim().parse::<i64>())
+        else {
+            return bad(
+                entry.line,
+                format!(
+                    "`{}` range `{item}` must use integer byte bounds",
+                    entry.key
+                ),
+            );
+        };
+        if lo >= hi {
+            return bad(
+                entry.line,
+                format!("`{}` range `{item}` must have start < end", entry.key),
+            );
+        }
+        ranges.push((lo, hi));
+    }
+    Ok(ranges)
+}
+
 impl Policy {
     /// Reads and validates the bytes of a policy file.
     ///
@@ -374,6 +483,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     let mut drops = None;
     let mut min_wipe_ops = None;
     let mut target_line = None;
+    let mut profile_line = None;
     let mut rule = SymbolRule {
         selector: Selector::Name(String::new()),
         arch: None,
@@ -384,8 +494,11 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         no_branches: false,
         allow_loop_back_edges: false,
         slice_ct_eq: false,
+        fixed_addresses: false,
+        timing_profile: None,
         min_memset_bytes: 0,
         min_wipe_bytes: 0,
+        required_zero_ranges: Vec::new(),
         wipe_target: WipeTarget::Arg(0),
         require_wipe_in_loop: false,
         require_call_in_loop: None,
@@ -425,6 +538,20 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
             "forbid_division" => rule.forbid_division = as_bool(entry)?,
             "no_float_div" => rule.no_float_div = as_bool(entry)?,
             "slice_ct_eq" => rule.slice_ct_eq = as_bool(entry)?,
+            "fixed_addresses" => rule.fixed_addresses = as_bool(entry)?,
+            "timing_profile" => {
+                let text = as_str(entry)?;
+                let Some(profile) = TimingProfile::from_name(text) else {
+                    return bad(
+                        entry.line,
+                        format!(
+                            "unknown timing_profile `{text}` (use \"arm-dit\", \"intel-doit\" or \"riscv-zkt\")"
+                        ),
+                    );
+                };
+                rule.timing_profile = Some(profile);
+                profile_line = Some(entry.line);
+            }
             "require_wipe_in_loop" => rule.require_wipe_in_loop = as_bool(entry)?,
             "require_call_in_loop" => {
                 let helper = as_str(entry)?;
@@ -445,6 +572,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
                     return bad(entry.line, "`min_wipe_bytes` must be at least 1");
                 }
             }
+            "required_zero_ranges" => rule.required_zero_ranges = as_ranges(entry)?,
             "wipe_target" => {
                 let text = as_str(entry)?;
                 let Some(target) = WipeTarget::from_name(text) else {
@@ -511,15 +639,25 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         && !rule.no_float_div
         && rule.forbid_mnemonics.is_empty()
         && !rule.slice_ct_eq
+        && !rule.fixed_addresses
+        && rule.timing_profile.is_none()
         && !rule.no_branches
         && !rule.require_wipe;
     if no_rule {
         return bad(
             table.line,
             format!(
-                "the entry for `{}` turns no rule on (set forbid_division, forbid_mnemonics, no_branches, slice_ct_eq or require_wipe)",
+                "the entry for `{}` turns no rule on (set forbid_division, forbid_mnemonics, no_branches, slice_ct_eq, fixed_addresses, timing_profile or require_wipe)",
                 rule.selector
             ),
+        );
+    }
+    if let (Some(profile), Some(arch)) = (rule.timing_profile, rule.arch)
+        && profile.arch() != Some(arch)
+    {
+        return bad(
+            profile_line.unwrap_or(table.line),
+            format!("`timing_profile = \"{profile}\"` does not apply to `arch = \"{arch}\"`"),
         );
     }
     if rule.allow_loop_back_edges && !rule.no_branches {
@@ -533,11 +671,16 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
     }
     if let Some(line) = target_line
         && rule.min_wipe_bytes == 0
+        && rule.required_zero_ranges.is_empty()
     {
-        return bad(line, "`wipe_target` needs `min_wipe_bytes`");
+        return bad(
+            line,
+            "`wipe_target` needs `min_wipe_bytes` or `required_zero_ranges`",
+        );
     }
     let wipe_detail = rule.min_memset_bytes > 0
         || rule.min_wipe_bytes > 0
+        || !rule.required_zero_ranges.is_empty()
         || rule.require_wipe_in_loop
         || rule.require_call_in_loop.is_some()
         || min_wipe_ops.is_some()
@@ -767,5 +910,80 @@ forbid_division = true
         let text = "version = 1\n[[symbol]]\nname = 'a'\nmode = 'asm'\nno_branches = true\n\
                     [[symbol]]\nname = 'a'\nmode = 'linked'\nno_branches = true\n";
         assert_eq!(Policy::parse(text.as_bytes()).unwrap().symbols.len(), 2);
+    }
+
+    #[test]
+    fn reads_fixed_addresses_zero_ranges_and_timing_profiles() {
+        use super::TimingProfile;
+        let entry = |body: &str| format!("version = 1\n[[symbol]]\nname = 'a'\n{body}\n");
+        let rule = |body: &str| Policy::parse(entry(body).as_bytes()).map(|p| p.symbols[0].clone());
+
+        let fixed = rule("fixed_addresses = true").unwrap();
+        assert!(fixed.fixed_addresses);
+
+        let ranges = rule(
+            "require_wipe = true\nrequired_zero_ranges = ['0..32', '64..96']\nwipe_target = 'arg1'",
+        )
+        .unwrap();
+        assert_eq!(ranges.required_zero_ranges, vec![(0, 32), (64, 96)]);
+        assert_eq!(ranges.wipe_target, WipeTarget::Arg(1));
+
+        let neg =
+            rule("require_wipe = true\nrequired_zero_ranges = ['-32..0']\nwipe_target = 'stack'")
+                .unwrap();
+        assert_eq!(neg.required_zero_ranges, vec![(-32, 0)]);
+
+        for (name, expected) in [
+            ("arm-dit", TimingProfile::ArmDit),
+            ("intel-doit", TimingProfile::IntelDoit),
+            ("riscv-zkt", TimingProfile::RiscvZkt),
+        ] {
+            let parsed = rule(&format!("timing_profile = '{name}'")).unwrap();
+            assert_eq!(parsed.timing_profile, Some(expected));
+            assert_eq!(expected.to_string(), name);
+        }
+
+        for (body, needle) in [
+            (
+                "require_wipe = true\nrequired_zero_ranges = []",
+                "at least one range",
+            ),
+            (
+                "require_wipe = true\nrequired_zero_ranges = ['32']",
+                "lo..hi",
+            ),
+            (
+                "require_wipe = true\nrequired_zero_ranges = ['32..32']",
+                "start < end",
+            ),
+            (
+                "require_wipe = true\nrequired_zero_ranges = ['32..0']",
+                "start < end",
+            ),
+            (
+                "require_wipe = true\nrequired_zero_ranges = ['a..b']",
+                "integer byte bounds",
+            ),
+            (
+                "no_branches = true\nrequired_zero_ranges = ['0..32']",
+                "need `require_wipe",
+            ),
+            ("timing_profile = 'bogus'", "unknown timing_profile"),
+            (
+                "arch = 'x86_64'\ntiming_profile = 'arm-dit'",
+                "does not apply to `arch = \"x86_64\"`",
+            ),
+            (
+                "arch = 'aarch64'\ntiming_profile = 'intel-doit'",
+                "does not apply to `arch = \"aarch64\"`",
+            ),
+            (
+                "arch = 'x86_64'\ntiming_profile = 'riscv-zkt'",
+                "does not apply to `arch = \"x86_64\"`",
+            ),
+        ] {
+            let error = rule(body).unwrap_err();
+            assert!(error.0.contains(needle), "{body:?} gave {error}");
+        }
     }
 }

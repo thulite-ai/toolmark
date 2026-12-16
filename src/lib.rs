@@ -24,8 +24,11 @@
 
 pub mod asm;
 pub mod cli;
+pub mod compare;
 pub mod demangle;
+pub mod demo;
 pub mod inspect;
+pub mod json;
 pub mod model;
 pub mod objdump;
 pub mod policy;

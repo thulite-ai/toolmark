@@ -1,0 +1,169 @@
+
+aarch64-unknown-none-softfloat.o:	file format elf64-littleaarch64
+
+Disassembly of section .text._RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run:
+
+0000000000000000 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run>:
+       0: d10203ff     	sub	sp, sp, #0x80
+       4: a9074ffe     	stp	x30, x19, [sp, #0x70]
+       8: 52800548     	mov	w8, #0x2a               // =42
+       c: 90000009     	adrp	x9, 0x0 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run>
+		000000000000000c:  R_AARCH64_ADR_PREL_PG_HI21	DEMO_SBOX
+      10: 91000129     	add	x9, x9, #0x0
+		0000000000000010:  R_AARCH64_ADD_ABS_LO12_NC	DEMO_SBOX
+      14: 390003e8     	strb	w8, [sp]
+      18: 910003e8     	mov	x8, sp
+      1c: f90007e9     	str	x9, [sp, #0x8]
+      20: 910023e8     	add	x8, sp, #0x8
+      24: f94007e1     	ldr	x1, [sp, #0x8]
+      28: 394003e0     	ldrb	w0, [sp]
+      2c: 94000000     	bl	0x2c <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x2c>
+		000000000000002c:  R_AARCH64_CALL26	sbox_table_lookup
+      30: 3901a3e0     	strb	w0, [sp, #0x68]
+      34: 9101a3e8     	add	x8, sp, #0x68
+      38: 394003e0     	ldrb	w0, [sp]
+      3c: 94000000     	bl	0x3c <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x3c>
+		000000000000003c:  R_AARCH64_CALL26	sbox_static_lookup
+      40: 390023e0     	strb	w0, [sp, #0x8]
+      44: 910023e8     	add	x8, sp, #0x8
+      48: 394003e0     	ldrb	w0, [sp]
+      4c: 94000000     	bl	0x4c <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x4c>
+		000000000000004c:  R_AARCH64_CALL26	sbox_bitsliced
+      50: 52844229     	mov	w9, #0x2211             // =8721
+      54: 390023e0     	strb	w0, [sp, #0x8]
+      58: 910023e8     	add	x8, sp, #0x8
+      5c: 72a88669     	movk	w9, #0x4433, lsl #16
+      60: 910013e8     	add	x8, sp, #0x4
+      64: b90007e9     	str	w9, [sp, #0x4]
+      68: 52800049     	mov	w9, #0x2                // =2
+      6c: 910013e1     	add	x1, sp, #0x4
+      70: 390023e9     	strb	w9, [sp, #0x8]
+      74: 910023e8     	add	x8, sp, #0x8
+      78: 394023e0     	ldrb	w0, [sp, #0x8]
+      7c: 94000000     	bl	0x7c <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0x7c>
+		000000000000007c:  R_AARCH64_CALL26	sbox_fixed_offsets
+      80: 390023e0     	strb	w0, [sp, #0x8]
+      84: 52800b48     	mov	w8, #0x5a               // =90
+      88: 910023f3     	add	x19, sp, #0x8
+      8c: a900a3e8     	stp	x8, x8, [sp, #0x8]
+      90: 910023e0     	add	x0, sp, #0x8
+      94: a901a3e8     	stp	x8, x8, [sp, #0x18]
+      98: a902a3e8     	stp	x8, x8, [sp, #0x28]
+      9c: a903a3e8     	stp	x8, x8, [sp, #0x38]
+      a0: a904a3e8     	stp	x8, x8, [sp, #0x48]
+      a4: a905a3e8     	stp	x8, x8, [sp, #0x58]
+      a8: 94000000     	bl	0xa8 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0xa8>
+		00000000000000a8:  R_AARCH64_CALL26	range_split_wipe
+      ac: f90037f3     	str	x19, [sp, #0x68]
+      b0: 9101a3e8     	add	x8, sp, #0x68
+      b4: 910023e0     	add	x0, sp, #0x8
+      b8: 94000000     	bl	0xb8 <_RNvNtCshECdFqiVLqm_11sbox_probes4sbox3run+0xb8>
+		00000000000000b8:  R_AARCH64_CALL26	range_split_short
+      bc: f90037f3     	str	x19, [sp, #0x68]
+      c0: 9101a3e8     	add	x8, sp, #0x68
+      c4: a9474ffe     	ldp	x30, x19, [sp, #0x70]
+      c8: 910203ff     	add	sp, sp, #0x80
+      cc: d65f03c0     	ret
+
+Disassembly of section .text.range_split_short:
+
+0000000000000000 <range_split_short>:
+       0: f900001f     	str	xzr, [x0]
+       4: f900041f     	str	xzr, [x0, #0x8]
+       8: f900081f     	str	xzr, [x0, #0x10]
+       c: f9000c1f     	str	xzr, [x0, #0x18]
+      10: f900201f     	str	xzr, [x0, #0x40]
+      14: f900241f     	str	xzr, [x0, #0x48]
+      18: f900281f     	str	xzr, [x0, #0x50]
+      1c: d65f03c0     	ret
+
+Disassembly of section .text.range_split_wipe:
+
+0000000000000000 <range_split_wipe>:
+       0: f900001f     	str	xzr, [x0]
+       4: f900041f     	str	xzr, [x0, #0x8]
+       8: f900081f     	str	xzr, [x0, #0x10]
+       c: f9000c1f     	str	xzr, [x0, #0x18]
+      10: f900201f     	str	xzr, [x0, #0x40]
+      14: f900241f     	str	xzr, [x0, #0x48]
+      18: f900281f     	str	xzr, [x0, #0x50]
+      1c: f9002c1f     	str	xzr, [x0, #0x58]
+      20: d65f03c0     	ret
+
+Disassembly of section .text.sbox_bitsliced:
+
+0000000000000000 <sbox_bitsliced>:
+       0: 53071c09     	ubfx	w9, w0, #7, #1
+       4: 53061c0a     	ubfx	w10, w0, #6, #2
+       8: 52800368     	mov	w8, #0x1b               // =27
+       c: 2a000529     	orr	w9, w9, w0, lsl #1
+      10: 2a00094a     	orr	w10, w10, w0, lsl #2
+      14: 4a090149     	eor	w9, w10, w9
+      18: 4a000129     	eor	w9, w9, w0
+      1c: 1b087d28     	mul	w8, w9, w8
+      20: 52800c69     	mov	w9, #0x63               // =99
+      24: 4a090108     	eor	w8, w8, w9
+      28: 53031d09     	ubfx	w9, w8, #3, #5
+      2c: 2a081529     	orr	w9, w9, w8, lsl #5
+      30: 4a080120     	eor	w0, w9, w8
+      34: d65f03c0     	ret
+
+Disassembly of section .text.sbox_fixed_offsets:
+
+0000000000000000 <sbox_fixed_offsets>:
+       0: d10043ff     	sub	sp, sp, #0x10
+       4: 72001c0a     	ands	w10, w0, #0xff
+       8: 910003e8     	mov	x8, sp
+       c: 910013e9     	add	x9, sp, #0x4
+      10: 1a9f17ec     	cset	w12, eq
+      14: 7100055f     	cmp	w10, #0x1
+      18: 910023eb     	add	x11, sp, #0x8
+      1c: 390003ec     	strb	w12, [sp]
+      20: 1a9f17ec     	cset	w12, eq
+      24: 7100095f     	cmp	w10, #0x2
+      28: 390013ec     	strb	w12, [sp, #0x4]
+      2c: 1a9f17e8     	cset	w8, eq
+      30: 71000d5f     	cmp	w10, #0x3
+      34: 394003ea     	ldrb	w10, [sp]
+      38: 390023e8     	strb	w8, [sp, #0x8]
+      3c: 1a9f17e8     	cset	w8, eq
+      40: 394013e9     	ldrb	w9, [sp, #0x4]
+      44: 390033e8     	strb	w8, [sp, #0xc]
+      48: 910033e8     	add	x8, sp, #0xc
+      4c: 394023eb     	ldrb	w11, [sp, #0x8]
+      50: 4b0a03ea     	neg	w10, w10
+      54: 39400028     	ldrb	w8, [x1]
+      58: 394033ec     	ldrb	w12, [sp, #0xc]
+      5c: 3940042d     	ldrb	w13, [x1, #0x1]
+      60: 39400c2e     	ldrb	w14, [x1, #0x3]
+      64: 4b0903e9     	neg	w9, w9
+      68: 4b0b03eb     	neg	w11, w11
+      6c: 0a0a0108     	and	w8, w8, w10
+      70: 3940082a     	ldrb	w10, [x1, #0x2]
+      74: 4b0c03ec     	neg	w12, w12
+      78: 0a0901a9     	and	w9, w13, w9
+      7c: 0a0b014a     	and	w10, w10, w11
+      80: 0a0c01cb     	and	w11, w14, w12
+      84: 2a080128     	orr	w8, w9, w8
+      88: 2a0b0149     	orr	w9, w10, w11
+      8c: 2a090100     	orr	w0, w8, w9
+      90: 910043ff     	add	sp, sp, #0x10
+      94: d65f03c0     	ret
+
+Disassembly of section .text.sbox_static_lookup:
+
+0000000000000000 <sbox_static_lookup>:
+       0: 92401c08     	and	x8, x0, #0xff
+       4: 90000009     	adrp	x9, 0x0 <sbox_static_lookup>
+		0000000000000004:  R_AARCH64_ADR_PREL_PG_HI21	DEMO_SBOX
+       8: 91000129     	add	x9, x9, #0x0
+		0000000000000008:  R_AARCH64_ADD_ABS_LO12_NC	DEMO_SBOX
+       c: 38686920     	ldrb	w0, [x9, x8]
+      10: d65f03c0     	ret
+
+Disassembly of section .text.sbox_table_lookup:
+
+0000000000000000 <sbox_table_lookup>:
+       0: 92401c08     	and	x8, x0, #0xff
+       4: 38686820     	ldrb	w0, [x1, x8]
+       8: d65f03c0     	ret

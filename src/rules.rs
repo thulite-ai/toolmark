@@ -24,6 +24,7 @@ mod bytes;
 mod fill;
 mod flow;
 mod slice;
+pub mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -31,6 +32,33 @@ use std::fmt::Write as _;
 use crate::demangle::{plain_target, spellings};
 use crate::model::{Arch, Body, Format, Insn, Mode};
 use crate::policy::SymbolRule;
+
+/// Structured byte-interval coverage produced by `min_wipe_bytes` and
+/// `required_zero_ranges`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WipeCoverage {
+    /// Target object evaluated (`"arg0"`..`"arg5"`, `"stack"`, or `"any"`).
+    pub target: String,
+    /// Distinct bytes of `target` proven zero at the weakest reachable exit.
+    pub proven_bytes: u64,
+    /// Byte floor requested by `min_wipe_bytes`, when configured.
+    pub floor_bytes: Option<u32>,
+    /// Sorted, disjoint half-open byte intervals `[lo, hi)` proven zero at the
+    /// weakest exit (or across all exits for `required_zero_ranges`).
+    pub zero_intervals: Vec<(i64, i64)>,
+    /// Requested half-open intervals `[lo, hi)` checked against `zero_intervals`.
+    pub required_intervals: Vec<(i64, i64)>,
+    /// Half-open intervals `[lo, hi)` not established as zero.
+    pub missing_intervals: Vec<(i64, i64)>,
+    /// Location and text of the weakest return or tail-call exit, when reachable.
+    pub weakest_exit: Option<String>,
+    /// Last relevant non-zero store, clobbering call, or stack-pointer repoint
+    /// on a path reaching the weakest exit, when observed.
+    pub last_clobber: Option<String>,
+    /// Compact ASCII byte-coverage diagram lines shown when `--explain-wipe` is
+    /// passed.
+    pub ascii_map: Vec<String>,
+}
 
 /// The result of one rule on one symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +71,9 @@ pub struct Check {
     pub summary: String,
     /// The instructions the result rests on, one per line.
     pub observed: Vec<String>,
+    /// Structured byte-interval wipe coverage, present on `min_wipe_bytes` and
+    /// `required_zero_ranges` checks.
+    pub wipe_coverage: Option<WipeCoverage>,
 }
 
 /// One instruction that breaks a rule.
@@ -58,6 +89,11 @@ pub struct Finding {
     pub instruction: String,
     /// What is wrong with it.
     pub detail: String,
+    /// Source file path from `.file`/`.loc` or `llvm-objdump --line-numbers`,
+    /// when debug line information was available.
+    pub source_file: Option<String>,
+    /// 1-based source line number, when debug line information was available.
+    pub source_line: Option<u32>,
 }
 
 /// Everything the rules of one policy entry say about one body.
@@ -230,6 +266,23 @@ pub fn unsupported_in_mode(rule: &SymbolRule, mode: Mode) -> Option<String> {
     })
 }
 
+/// Why `rule` cannot be checked in `mode` on `arch`, if it cannot.
+#[must_use]
+pub fn unsupported_in_run(rule: &SymbolRule, mode: Mode, arch: Arch) -> Option<String> {
+    if let Some(problem) = unsupported_in_mode(rule, mode) {
+        return Some(problem);
+    }
+    if let Some(profile) = rule.timing_profile
+        && profile.arch() != Some(arch)
+    {
+        return Some(format!(
+            "`{}`: `timing_profile = \"{profile}\"` does not match run architecture `{arch}` (scope this entry with the matching `arch` or choose the profile for `{arch}`)",
+            rule.selector
+        ));
+    }
+    None
+}
+
 /// Applies every rule `rule` turns on to `body`. `shown` is the symbol name
 /// to use in findings. This isolated check has no verified callees. Use
 /// the inspection APIs for policies that delegate wipes.
@@ -269,6 +322,16 @@ pub(crate) fn check_with_helpers(
     if rule.slice_ct_eq {
         slice::check(arch, body, shown, &mut outcome);
     }
+    if rule.fixed_addresses {
+        let start = body
+            .insns
+            .first()
+            .map_or_else(String::new, |i| i.at.clone());
+        bytes::check_fixed_addresses(arch, format, body, rule, shown, &start, &mut outcome);
+    }
+    if let Some(profile) = rule.timing_profile {
+        timing::check(profile, body, shown, &mut outcome);
+    }
     if rule.require_wipe {
         wipe(arch, format, body, rule, shown, verified, &mut outcome);
     }
@@ -282,7 +345,20 @@ fn finding(shown: &str, rule: &'static str, insn: &Insn, detail: impl Into<Strin
         at: insn.at.clone(),
         instruction: insn.text(),
         detail: detail.into(),
+        source_file: insn.source_file.clone(),
+        source_line: insn.source_line,
     }
+}
+
+fn body_source(body: &Body) -> (Option<String>, Option<u32>) {
+    body.insns
+        .iter()
+        .find_map(|insn| {
+            insn.source_file
+                .as_ref()
+                .map(|file| (Some(file.clone()), insn.source_line))
+        })
+        .unwrap_or((None, None))
 }
 
 fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
@@ -353,6 +429,7 @@ fn compare_helpers(arch: Arch, format: Format, body: &Body, shown: &str, outcome
         passed: found == 0,
         summary: format!("{found} variable-time comparison calls or tail calls"),
         observed: Vec::new(),
+        wipe_coverage: None,
     });
 }
 
@@ -416,6 +493,7 @@ fn division(
             body.insns.len()
         ),
         observed: Vec::new(),
+        wipe_coverage: None,
     });
 }
 
@@ -445,6 +523,7 @@ fn mnemonics(body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome)
             body.insns.len()
         ),
         observed: Vec::new(),
+        wipe_coverage: None,
     });
 }
 
@@ -500,6 +579,7 @@ fn branches(arch: Arch, body: &Body, rule: &SymbolRule, shown: &str, outcome: &m
         passed: found == 0,
         summary,
         observed: back_edges,
+        wipe_coverage: None,
     });
 }
 
@@ -589,6 +669,7 @@ fn wipe(
         .insns
         .first()
         .map_or_else(String::new, |i| i.at.clone());
+    let (source_file, source_line) = body_source(body);
     if !ops_ok {
         outcome.findings.push(Finding {
             symbol: shown.to_owned(),
@@ -600,6 +681,8 @@ fn wipe(
                 scan.zero_stores.len(),
                 scan.wipe_calls.len()
             ),
+            source_file: source_file.clone(),
+            source_line,
         });
     }
     if !barriers_ok {
@@ -612,6 +695,8 @@ fn wipe(
                 "{} inline-assembly barriers observed, below the floor of {barrier_floor}",
                 body.barriers
             ),
+            source_file: source_file.clone(),
+            source_line,
         });
     }
     let mut observed = std::mem::take(&mut scan.zero_stores);
@@ -622,10 +707,11 @@ fn wipe(
         passed: ops_ok && barriers_ok,
         summary,
         observed,
+        wipe_coverage: None,
     });
 
     wipe_details(body, rule, shown, &start, &scan, outcome);
-    if rule.min_wipe_bytes > 0 {
+    if rule.min_wipe_bytes > 0 || !rule.required_zero_ranges.is_empty() {
         bytes::check(arch, format, body, rule, shown, &start, outcome);
     }
 }
@@ -638,6 +724,7 @@ fn wipe_details(
     scan: &WipeScan,
     outcome: &mut Outcome,
 ) {
+    let (source_file, source_line) = body_source(body);
     let mut detail = |name: &'static str, passed: bool, message: String| {
         if !passed {
             outcome.findings.push(Finding {
@@ -646,6 +733,8 @@ fn wipe_details(
                 at: start.to_owned(),
                 instruction: format!("(whole body, {} instructions)", body.insns.len()),
                 detail: message.clone(),
+                source_file: source_file.clone(),
+                source_line,
             });
         }
         outcome.checks.push(Check {
@@ -653,6 +742,7 @@ fn wipe_details(
             passed,
             summary: message,
             observed: Vec::new(),
+            wipe_coverage: None,
         });
     };
     if rule.min_memset_bytes > 0 {

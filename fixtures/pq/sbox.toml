@@ -1,0 +1,20 @@
+version = 1
+
+[[symbol]]
+name = "sbox_bitsliced"
+forbid_division = true
+no_branches = true
+fixed_addresses = true
+
+[[symbol]]
+name = "sbox_fixed_offsets"
+forbid_division = true
+no_branches = true
+fixed_addresses = true
+
+[[symbol]]
+name = "range_split_wipe"
+require_wipe = true
+min_wipe_ops = 8
+required_zero_ranges = ["0..32", "64..96"]
+wipe_target = "arg0"

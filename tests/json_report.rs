@@ -12,7 +12,7 @@
 mod support;
 
 use support::{gate, scratch, write};
-use toolmark::model::{Arch, Mode};
+use toolmark::model::{Arch, InputKind, Mode};
 use toolmark::report::{CALLER_SUPPLIED_PROVENANCE_NOTE, Disassembler, Input, Report};
 use toolmark::rules::{Check, Finding};
 use toolmark::sha256;
@@ -336,7 +336,7 @@ fn json_pass_lists_coverage_and_leaves_provenance_with_the_caller() {
         observed.get("policy_sha256").string(),
         sha256::hex_digest(policy_pass().as_bytes())
     );
-    assert!(!observed.get("facts").array().is_empty());
+    assert_ne!(observed.get("facts").array(), &[] as &[Json]);
 
     let coverage = root.get("coverage");
     let checked = coverage.get("checked").array();
@@ -362,9 +362,9 @@ fn json_pass_lists_coverage_and_leaves_provenance_with_the_caller() {
         .join("\n");
     assert!(scope_text.contains("later"));
     assert!(scope_text.contains("otherarch"));
-    assert!(coverage.get("incomplete").array().is_empty());
-    assert!(root.get("findings").array().is_empty());
-    assert!(root.get("inspection_errors").array().is_empty());
+    assert_eq!(coverage.get("incomplete").array(), &[] as &[Json]);
+    assert_eq!(root.get("findings").array(), &[] as &[Json]);
+    assert_eq!(root.get("inspection_errors").array(), &[] as &[Json]);
 }
 
 #[test]
@@ -384,12 +384,12 @@ fn json_rule_failure_exits_one_and_keeps_inspection_errors() {
     assert_provenance_sits_beside_observed(&root, None);
 
     let findings = root.get("findings").array();
-    assert!(!findings.is_empty());
+    assert_ne!(findings, &[] as &[Json]);
     assert_eq!(findings[0].get("symbol").string(), "select");
     assert_eq!(findings[0].get("rule").string(), "forbid_division");
     assert!(findings[0].get("instruction").string().contains("divq"));
     assert!(findings[0].get("at").string().contains("divides.s"));
-    assert!(!findings[0].get("detail").string().is_empty());
+    assert_ne!(findings[0].get("detail").string(), "");
 
     let checked = root.get("coverage").get("checked").array();
     let rules = checked[0].get("rules").array();
@@ -405,7 +405,7 @@ fn json_rule_failure_exits_one_and_keeps_inspection_errors() {
     assert_eq!(branches.get("passed"), &Json::Bool(true));
 
     let errors = root.get("inspection_errors").array();
-    assert!(!errors.is_empty());
+    assert_ne!(errors, &[] as &[Json]);
     assert!(errors[0].string().contains("needed"));
     assert_eq!(root.get("coverage").get("incomplete").array(), errors);
 }
@@ -428,8 +428,8 @@ fn json_inspection_gap_exits_two() {
     let root = parse_stdout(&run.stdout);
     assert_eq!(root.get("exit_code").number(), 2);
     assert_eq!(root.get("verdict").string(), "inspection_error");
-    assert!(root.get("findings").array().is_empty());
-    assert!(root.get("coverage").get("checked").array().is_empty());
+    assert_eq!(root.get("findings").array(), &[] as &[Json]);
+    assert_eq!(root.get("coverage").get("checked").array(), &[] as &[Json]);
     let errors = root.get("inspection_errors").array();
     assert!(errors.iter().any(|error| error.string().contains("select")));
     assert_eq!(root.get("coverage").get("incomplete").array(), errors);
@@ -470,6 +470,7 @@ fn json_escapes_provenance_and_paths() {
 fn linked_json_names_the_disassembler_under_observed() {
     let report = Report {
         mode: Mode::Linked,
+        input_kind: InputKind::Executable,
         target: "aarch64-unknown-linux-gnu".to_owned(),
         arch: Arch::Aarch64,
         inputs: vec![Input {
@@ -495,11 +496,13 @@ fn linked_json_names_the_disassembler_under_observed() {
             shown: "select".to_owned(),
             raw: vec!["select".to_owned()],
             place: "0x1000..0x1004".to_owned(),
+            instruction_count: 1,
             checks: vec![Check {
                 rule: "no_branches",
                 passed: true,
                 summary: "0 conditional branches".to_owned(),
                 observed: vec!["ret".to_owned()],
+                wipe_coverage: None,
             }],
         }],
         not_checked: vec!["gone: not present in linked artifact, not checked (inlined or removed; allow_inlined = true, policy line 6)".to_owned()],
@@ -510,6 +513,8 @@ fn linked_json_names_the_disassembler_under_observed() {
             at: "0x1000".to_owned(),
             instruction: "udiv x0, x1, x2".to_owned(),
             detail: "integer division instruction".to_owned(),
+            source_file: None,
+            source_line: None,
         }],
         errors: vec!["gap: incomplete decode".to_owned()],
     };

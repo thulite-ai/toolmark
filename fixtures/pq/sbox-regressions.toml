@@ -1,0 +1,20 @@
+version = 1
+
+[[symbol]]
+name = "sbox_table_lookup"
+forbid_division = true
+no_branches = true
+fixed_addresses = true
+
+[[symbol]]
+name = "sbox_static_lookup"
+forbid_division = true
+no_branches = true
+fixed_addresses = true
+
+[[symbol]]
+name = "range_split_short"
+require_wipe = true
+min_wipe_ops = 7
+required_zero_ranges = ["0..32", "64..96"]
+wipe_target = "arg0"

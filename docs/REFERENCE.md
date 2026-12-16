@@ -1,0 +1,139 @@
+# toolmark Reference
+
+Complete reference for `toolmark` policies, modes, artifact-kind claims,
+data-flow rules, hardware timing allowlists, output formats, fixtures, and
+verification coverage.
+
+## Two modes and exact `input_kind` claims
+
+| `input_kind` | Produced by | What a pass means | What it does **not** claim |
+| --- | --- | --- | --- |
+| `assembly` | `toolmark asm` | Rules held on single-crate pre-LTO assembly (`.s`). | What LTO, linker relaxation, or inlining into callers do afterwards. |
+| `executable` | `toolmark linked` on ELF `ET_EXEC`/PIE or Mach-O `MH_EXECUTE` | Rules held on the symbols present in the final linked executable. | Functions inlined away or stripped (reported under `not checked`). |
+| `shared_library` | `toolmark linked` on ELF non-PIE `ET_DYN` or Mach-O `MH_DYLIB`/`MH_BUNDLE` | Rules held on the symbols present in the linked shared library. | Callers in executables that link against it, or inlined functions. |
+| `static_archive` | `toolmark linked` on `!<arch>` / `!<thin>` `.a` / `.rlib` | Rules held on archive members before final linking. | Final post-LTO executable coverage. |
+| `relocatable_object` | `toolmark linked` on ELF `ET_REL` or Mach-O `MH_OBJECT` `.o` | Rules held on the object file before final linking. | Final post-LTO executable coverage. |
+| `replayed_listing` | `toolmark linked` via a replay disassembler wrapper | Rules held on captured disassembler listings. | Verification of a live binary on disk. |
+
+## Policy reference (`toolmark.toml`)
+
+A policy starts with `version = 1` and holds one or more `[[symbol]]` entries.
+The reader accepts a strict subset of TOML (comments, bare keys, `[[symbol]]`,
+basic/literal strings, integers, booleans, arrays of strings). Unknown keys,
+duplicate overlapping entries, empty policies, or entries with no active rule
+exit `2`.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | Select one function by raw name, demangled Rust path (legacy or v0), or un-genericized path. Choose one of `name`, `prefix`, or `drop_impls`. |
+| `prefix` | string | Select every function whose demangled name starts with this prefix (`""` selects all functions). |
+| `drop_impls` | string | Select every `<path::Type as core::ops::drop::Drop>::drop` under this crate/module path (excludes `drop_in_place` glue). |
+| `no_float_div` | bool | Reject floating-point division instructions (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv*`/`fidiv*`; AArch64 `fdiv`/`fdivr`). |
+| `forbid_division` | bool | Includes `no_float_div` plus integer division (`div`/`idiv`, `udiv`/`sdiv`) and compiler-rt/libgcc division helper calls (`__udivti3`, `__aeabi_uidiv`, etc.). |
+| `forbid_mnemonics` | string array | Reject any listed mnemonic (for example `["divsd", "fdiv"]`). |
+| `no_branches` | bool | Reject conditional branches, indirect jumps (`jmp *%reg`, jump tables, non-GOT `jmp *slot(%rip)`, `br`), indirect calls (`call *%reg`, `blr`), and conditional string repeats (`repe`/`repne`). Verified linker GOT slots pass. Also enforces `forbid_vt_compare` (`memcmp`, `bcmp`, `__memcmpeq`, `wmemcmp`, `strcmp`, `strncmp`, and libc `__memcmp_*`/`__strcmp_*`/`__strncmp_*` variants). |
+| `allow_loop_back_edges` | bool | With `no_branches`: accept conditional branches jumping backward inside the same body and list them. |
+| `slice_ct_eq` | bool | Structural check for a scalar byte-slice equality loop with public length guards. Mutually exclusive with `no_branches`. Includes `forbid_vt_compare`. |
+| `fixed_addresses` | bool | Require every reachable memory load and store to resolve on the converged fixed-point state to a tracked entry-argument pointer + constant offset, the tracked stack pointer + constant offset, or a fixed PC/RIP-relative/static symbol address. Rejects register-indexed lookups (S-box/table indexing), `xlat`, gather/scatter, pointers loaded from memory, loop-stepped pointers, and unsettled analyses (exit `1`). |
+| `timing_profile` | `"arm-dit"`, `"intel-doit"`, or `"riscv-zkt"` | Require every instruction mnemonic in the symbol to appear in an explicit, versioned, SHA-256-digested hardware data-independent timing allowlist. Architecture mismatch exits `2`. Always emits an explicit non-claim that allowlist membership does not prove runtime CPU mode bits (`PSTATE.DIT` / `IA32_UARCH_MISC_CTL.DOITM`) are enabled. |
+| `require_wipe` | bool | Require reachable zeroing stores or verified wipe calls in the body. |
+| `min_wipe_ops` | integer ≥ 1 | With `require_wipe`: minimum combined count of zeroing stores and wipe calls (default `1`). |
+| `wipe_calls` | string array | With `require_wipe`: count calls to these helpers only after their own `require_wipe` entry passes in the same run (mutual cycles cannot bootstrap). |
+| `min_memset_bytes` | integer ≥ 1 | With `require_wipe`: require a single proven zero fill (`memset`/`memset_explicit`/`explicit_memset`, `rep stos`, or simple counted scalar loop) of at least this many bytes. |
+| `min_wipe_bytes` | integer ≥ 1 | With `require_wipe`: require at least this many distinct bytes of `wipe_target` proven zero at every reachable return or tail-call exit. |
+| `required_zero_ranges` | string array | With `require_wipe`: require every listed half-open byte interval (for example `["0..32", "64..96"]` or `["-32..0"]`) of `wipe_target` to be proven zero at every reachable return or tail-call exit. |
+| `wipe_target` | `"arg0"`..`"arg5"`, `"stack"`, `"any"` | With `min_wipe_bytes` or `required_zero_ranges`: target object counted (default `"arg0"`). |
+| `require_wipe_in_loop` | bool | With `require_wipe`: require a counted zero store or wipe call on a reachable control-flow cycle. |
+| `require_call_in_loop` | string | With `require_wipe`: require a counted call to this specific helper on a reachable cycle. |
+| `min_barriers` | integer | With `require_wipe` (`asm` mode only): minimum matched inline-assembly barrier marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, `InlineAsm Start`/`End`). |
+| `allow_inlined` | bool | Allow the symbol to be absent from the input (reported under `not checked` instead of exit `2`). |
+| `all_matches` | bool | With `name`: check every function the name matches instead of failing as ambiguous. |
+| `mode` | `"asm"` or `"linked"` | Scope this entry to one mode. |
+| `arch` | `"x86_64"` or `"aarch64"` | Scope this entry to one architecture. |
+
+## CLI subcommands & output formats
+
+- **`toolmark asm --policy <file> --target <triple> [--explain-wipe] <file.s>...`**
+  Reads compiler-emitted AT&T x86-64 or AArch64 assembly. Automatically parses
+  `.file` and `.loc` directives (DWARF 4 & 5) when present to attach
+  `source_file` and `source_line` to rule failures.
+- **`toolmark linked --policy <file> [--target <triple>] [--objdump <path>] [--explain-wipe] [--source-lines] <artifact>`**
+  Disassembles ELF64 or 64-bit Mach-O binaries with `llvm-objdump`. Passing
+  `--source-lines` invokes `llvm-objdump -d -r -z --line-numbers` to attach
+  debug source `file:line` locations without relaxing strict byte-coverage
+  contiguity checks.
+- **`toolmark compare [--format text|json] [--report <file>] <old-report.json> <new-report.json>`**
+  Diffs two schema 1 JSON reports across a compiler/LLVM upgrade, reporting
+  newly failing rules, wipe-byte regressions, newly inlined/omitted symbols,
+  fixed rules, and per-symbol instruction-count deltas. Exits `0` on no
+  regressions, `1` when any regression is detected, and `2` on invalid inputs.
+- **`toolmark demo [--format text|json|sarif] [--report <file>] [--evidence <file>]`**
+  Runs the live inspection engine on five embedded x86-64 functions (32/32
+  clean wipe, 0/32 stack-copy wipe, 16/32 overlapping wipe, 24/32 overwritten
+  wipe, and secret-indexed S-box lookup) with zero LLVM required.
+- **`--format json` / `--json`**: Schema 1 JSON including `input_kind`,
+  `claim`, `non_claims`, `caller_supplied_provenance` (separated from
+  `observed`), structured `wipe_coverage` byte intervals (`zero_intervals`,
+  `required_intervals`, `missing_intervals`, `weakest_exit`, `last_clobber`,
+  `ascii_map`), `instruction_count`, and finding `source_file`/`source_line`.
+- **`--format sarif`**: SARIF 2.1.0 with `runs[0].invocations[0].executionSuccessful = false`
+  and error-level `toolExecutionNotifications` whenever any inspection error
+  occurs (exit `2`), so incomplete runs never look like 0 alerts.
+- **`--evidence <file>`**: Writes a `thulite-evidence-v1` JSON envelope with
+  `schema`, `tool`, `version`, `claim`, `outcome` (`pass` | `fail` |
+  `inconclusive`), `complete` (`bool`), `exit_code`, `subject`, `policy`,
+  `findings`, `claims`, and explicit machine-readable `non_claims`.
+
+## Data-flow model & explicit limitations
+
+The forward data-flow pass (`min_wipe_bytes`, `required_zero_ranges`,
+`fixed_addresses`) operates intraprocedurally on one symbol body:
+
+- **Pointers tracked:** entry argument registers (`%rdi`..`%r9`, `x0`..`x5`),
+  entry stack pointer (`%rsp`, `sp`) across constant shifts, `push`/`pop`,
+  `leave`, and power-of-two frame alignment, plus fixed PC/RIP-relative and
+  static/GOT addresses (`disp(%rip)`, `adrp`+`:lo12:`/`@PAGEOFF`, `%fs:const`).
+- **Overwrites & aliasing:** a non-zero store removes its byte interval and
+  drops bytes counted for potentially aliasing argument objects. A non-zero
+  store to an untracked address drops all counted bytes. Any non-fill call
+  drops all counted bytes and drops counted stack bytes below the stack
+  pointer. Repointing the stack pointer to a non-frame value forgets every
+  stack position and counted stack byte.
+- **Control flow:** meets intersect proven-zero spans and require identical
+  register derivations at join points. A loop-stepped pointer is dropped at
+  the loop back-edge and fails closed under both `min_wipe_bytes` and
+  `fixed_addresses`. Traps (`ud2`, `brk`) do not return and are not measured as
+  returning exits.
+- **Not modelled (explicit non-claims):** memory contents (spilled/loaded
+  pointers fail closed), x87/MMX/SVE/masked AVX-512 stores, `dc zva` block
+  sizes, arguments past the sixth, asynchronous signal frames, CPU mode bits
+  (`PSTATE.DIT`, `IA32_UARCH_MISC_CTL.DOITM`), cache hierarchies, and
+  speculative execution. `toolmark` is a machine-code regression gate, not a
+  formal constant-time proof.
+
+## Relation to `cargo-checkct`
+
+[`cargo-checkct`](https://github.com/Ledger-Donjon/cargo-checkct) drives Binsec
+symbolic execution on `#![no_std]` drivers (requiring Binsec, OCaml, and pinned
+nightly Rust). `toolmark` is a zero-dependency regression gate covering pre-LTO
+assembly and linked binaries on stable Rust (1.96+), failing closed (exit `2`)
+on every inspection gap and combining structural rules, fixed-address memory
+checking, versioned hardware timing allowlists, and byte-interval wipe tracking.
+
+## Fixtures, captures, and verification matrix
+
+- **`fixtures/`**: fat-LTO x86-64 workspace (`clean`, `leaky-div`,
+  `secret-branch`, `elided-wipe`, `inlined`) tested live in `tests/live_linked.rs`
+  and from captured ELF/Mach-O AArch64 listings in `tests/aarch64_captures.rs`.
+- **`fixtures/pq/`**: standalone zero-dep probes for ML-KEM Barrett division,
+  ML-DSA masking, Keccak/HMAC zero fills, slice equality, byte floors
+  (`floors.rs`), and S-box `fixed_addresses` + `required_zero_ranges`
+  (`sbox.rs`). Verified live on x86-64 Linux (`tests/pq.rs`, `tests/upgrades.rs`)
+  and from Rust 1.100.1 captures for both `x86_64-unknown-linux-gnu` and
+  `aarch64-unknown-none-softfloat` (`tests/floor_captures.rs`, `tests/upgrades.rs`,
+  regenerated by `scripts/regen-floor-captures.sh` and
+  `scripts/regen-sbox-captures.sh`).
+- **`examples/subtle-demo/`**: fat-LTO `subtle` 2.6.1 consumer (`tests/subtle_demo.rs`).
+- **CI**: pinned `actions/checkout`, running on Linux x86-64 (`ubuntu-24.04`,
+  Rust 1.96.0 and 1.100.1) and Linux ARM64 (`ubuntu-24.04-arm`, Rust 1.100.1).
+  Windows PE/COFF is not supported.
