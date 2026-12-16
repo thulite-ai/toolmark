@@ -1,9 +1,54 @@
 # toolmark
 
-Checks named functions for division instructions, conditional branches and
+Check named functions for division instructions, conditional branches, and
 missing wipes, in the assembly a compiler emits **and** in the final linked
-binary, from one policy file. A run ends in one of three ways: pass, rule
-failure, or inspection error.
+binary, from one policy file. `fixture_reduce` in this captured AArch64
+assembly divides and branches, so the check exits 1.
+
+```console
+$ toolmark asm --policy reduce.toml --target aarch64-unknown-none-softfloat leaky-div.s
+toolmark 0.2.0
+mode: asm
+claim: pre-LTO: this run read compiler-emitted assembly of single crates. It says nothing about what link-time optimization and inlining into callers do afterwards.
+target: aarch64-unknown-none-softfloat (aarch64)
+input: leaky-div.s
+input sha256: 191410a68f1bbce1a0c5e2ce435055b984b4fcd316c58c188a98dbe509ed8430
+assembly dialect: ELF for aarch64
+policy: reduce.toml
+policy sha256: e7cf855331f2d1133586b0baa224015a5ad4a8f7e00a614678c28782a6b9e666
+
+checked (asm claims, 1 symbols):
+  symbol fixture_reduce
+    policy: `fixture_reduce` (policy line 3)
+    resolved: leaky-div.s:233..248 (8 instructions)
+    forbid_division: FAILED: 1 division instructions or division-routine calls in 8 instructions
+    no_branches: FAILED: 1 conditional branches or indirect jumps in 8 instructions
+    forbid_vt_compare: ok: 0 variable-time comparison calls or tail calls
+
+rule failures (2):
+  RULE FAILURE: fixture_reduce: forbid_division: `udiv x8, x0, x1` at leaky-div.s:237: integer division instruction
+  RULE FAILURE: fixture_reduce: no_branches: `cbz x1, .LBB4_2` at leaky-div.s:236: conditional branch
+
+result: RULE FAILURE: 2 instruction(s) break a rule. (exit 1)
+$ echo $?
+1
+```
+
+`leaky-div.s` is `tests/captures/aarch64-elf/leaky-div.s` (Rust 1.100.1,
+`aarch64-unknown-none-softfloat`). `reduce.toml` is:
+
+```toml
+version = 1
+
+[[symbol]]
+name = "fixture_reduce"
+forbid_division = true
+no_branches = true
+```
+
+The same policy on `tests/captures/aarch64-elf/clean.s` reports PASS and
+exits 0. A run ends in one of three ways: pass, rule failure, or inspection
+error.
 
 Constant-time code is written in a high-level language and shipped as machine
 code, and the compiler and the linker are free to change it in between. A
