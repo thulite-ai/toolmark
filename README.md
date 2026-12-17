@@ -1,8 +1,10 @@
-# toolmark
+<h1 align="center"><img src="docs/assets/readme-hero-toolmark-1600x500.png" alt="toolmark: check the machine code, not the hope" width="800"></h1>
 
 Zero-dependency constant-time, fixed-address, timing-profile, and byte-counted
 wipe verification gate for compiler-emitted assembly (`asm`) **and** linked
 binaries (`linked`), from one policy file (`toolmark.toml`).
+
+![toolmark demo showing byte-counted wipe verification and secret-indexed S-box detection](docs/assets/terminal-toolmark.png)
 
 Try it immediately with zero LLVM installed:
 
@@ -11,6 +13,8 @@ cargo run -- demo                  # concise 5-case summary table
 toolmark demo --explain-wipe       # full byte-coverage maps and findings
 toolmark demo --html demo.html     # interactive offline Vein HTML report
 ```
+
+![toolmark offline interactive HTML report with byte-coverage maps and control-flow graphs](docs/assets/toolmark-report.png)
 
 ## Four broken wipes operation-counting misses
 
