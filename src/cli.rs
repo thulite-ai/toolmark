@@ -1,5 +1,6 @@
 //! The command line shared by `toolmark` and `cargo toolmark`.
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -9,6 +10,7 @@ use crate::inspect;
 use crate::model::Mode;
 use crate::policy::Policy;
 use crate::report::{self, Evidence, Report, one_line};
+use crate::sha256;
 
 /// How the report is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,9 +47,10 @@ compiler-emitted assembly or in the final linked artifact.
 
 USAGE:
     {program} asm     --policy <toolmark.toml> --target <triple> <file.s>...
-    {program} linked  --policy <toolmark.toml> [--target <triple>] [--objdump <path>] <artifact>
-    {program} compare <old-report.json> <new-report.json>
-    {program} demo
+    {program} check   --policy <toolmark.toml> --target <triple> <file.s>...
+    {program} linked  [--policy <toolmark.toml>] [--target <triple>] [--objdump <path>] <artifact>
+    {program} compare [--all] <old-report.json> <new-report.json>
+    {program} demo    [--explain-wipe] [--html <file>]
 
 MODES / COMMANDS:
     asm       Read .s files written by the compiler for single crates
@@ -56,26 +59,40 @@ MODES / COMMANDS:
               A pass is a pre-LTO claim.
     check     Alias for asm. Both inspection modes issue check receipts.
     linked    Disassemble an executable, shared library, static archive or
-              object file with llvm-objdump. Reports exact input_kind so a
-              relocatable object or archive never over-claims final linking.
+              object file with llvm-objdump (or audit ELF/Mach-O/PE/WASM symbol
+              tables directly for --forbid-symbol / --require-symbol rules).
+              Reports exact input_kind so a relocatable object or archive never
+              over-claims final linking.
     compare   Diff two schema 1 JSON reports across a compiler or LLVM upgrade
               (newly failing symbols, instruction deltas, wipe-byte regressions,
-              newly inlined/omitted symbols).
+              newly inlined/omitted symbols). Suppresses unchanged deltas by
+              default; pass --all to list every compared symbol.
     demo      Run an embedded zero-LLVM demonstration of the 4 canonical wipe
               outcomes (32/32, 0/32 stack-copy, 16/32 overlap, 24/32 overwrite)
-              and an S-box fixed_addresses failure.
+              and an S-box fixed_addresses failure. Pass --explain-wipe for
+              full byte-coverage maps.
 
 OPTIONS:
-    --policy <file>     The policy (default: toolmark.toml)
+    --policy <file>     The policy (default: toolmark.toml; optional when
+                        --forbid-symbol or --require-symbol is passed)
     --target <triple>   The target the input was built for, such as
                         x86_64-unknown-linux-gnu or aarch64-apple-darwin.
                         Required for asm; linked defaults to rustc's host.
     --objdump <path>    The llvm-objdump to use for linked (default:
                         $TOOLMARK_OBJDUMP, then the active Rust toolchain's
                         llvm-tools, then PATH)
+    --forbid-symbol <pattern>
+                        Repeatable. Fail with RULE FAILURE (exit 1) if any
+                        defined or undefined/imported symbol matches <pattern>
+                        (exact match or `*` glob)
+    --require-symbol <pattern>
+                        Repeatable. Fail with RULE FAILURE (exit 1) if no
+                        symbol in the artifact matches <pattern> (exact or `*`)
     --explain-wipe      Print compact ASCII byte-coverage maps under wipe rules
+                        (and full wipe dumps in `demo`)
     --source-lines      With linked: invoke llvm-objdump --line-numbers to
                         attach debug source file:line locations to findings
+    --all               With compare: also list symbols with zero delta
     --report <file>     Also write the report to this file
     --html <file>       Write an interactive offline inspection report
     --evidence <file>   Write a thulite-evidence-v1 JSON envelope to this file
@@ -104,9 +121,14 @@ EXIT CODES:
     )
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each boolean flag corresponds directly to one CLI switch"
+)]
 struct Options {
     command: Command,
     policy: PathBuf,
+    policy_explicit: bool,
     target: Option<String>,
     objdump: Option<PathBuf>,
     report: Option<PathBuf>,
@@ -115,12 +137,15 @@ struct Options {
     format: OutputFormat,
     explain_wipe: bool,
     source_lines: bool,
+    show_all: bool,
+    forbid_symbols: Vec<String>,
+    require_symbols: Vec<String>,
     compiler_provenance: Option<String>,
     inputs: Vec<String>,
 }
 
 enum Parsed {
-    Run(Options),
+    Run(Box<Options>),
     Print(String),
 }
 
@@ -140,6 +165,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     let mut json = false;
     let mut explain_wipe = false;
     let mut source_lines = false;
+    let mut show_all = false;
+    let mut forbid_symbols = Vec::new();
+    let mut require_symbols = Vec::new();
     let mut compiler_provenance = None;
     let mut inputs = Vec::new();
     let mut rest = args.iter();
@@ -191,6 +219,21 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             "--evidence" => evidence = Some(PathBuf::from(value("--evidence")?)),
             "--explain-wipe" => explain_wipe = true,
             "--source-lines" => source_lines = true,
+            "--all" => show_all = true,
+            "--forbid-symbol" => {
+                let pat = value("--forbid-symbol")?;
+                if pat.trim().is_empty() {
+                    return Err("`--forbid-symbol` cannot be empty".to_owned());
+                }
+                forbid_symbols.push(pat);
+            }
+            "--require-symbol" => {
+                let pat = value("--require-symbol")?;
+                if pat.trim().is_empty() {
+                    return Err("`--require-symbol` cannot be empty".to_owned());
+                }
+                require_symbols.push(pat);
+            }
             "--json" => json = true,
             "--format" => {
                 let name = value("--format")?;
@@ -250,6 +293,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
                         .to_owned(),
                 );
             }
+            if show_all {
+                return Err("`--all` goes with `compare`".to_owned());
+            }
         }
         Command::Inspect(Mode::Linked) => {
             if inputs.len() != 1 {
@@ -257,6 +303,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
                     "`linked` takes exactly one artifact, {} were given",
                     inputs.len()
                 ));
+            }
+            if show_all {
+                return Err("`--all` goes with `compare`".to_owned());
             }
         }
         Command::Compare => {
@@ -275,10 +324,12 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
                 || html.is_some()
                 || explain_wipe
                 || source_lines
+                || !forbid_symbols.is_empty()
+                || !require_symbols.is_empty()
                 || compiler_provenance.is_some()
             {
                 return Err(
-                    "`compare` accepts only `--format <text|json>`, `--json`, `--report`, and `--evidence`"
+                    "`compare` accepts only `--all`, `--format <text|json>`, `--json`, `--report`, and `--evidence`"
                         .to_owned(),
                 );
             }
@@ -287,17 +338,26 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             if !inputs.is_empty() {
                 return Err("`demo` takes no positional arguments".to_owned());
             }
-            if policy.is_some() || target.is_some() || objdump.is_some() || source_lines {
+            if policy.is_some()
+                || target.is_some()
+                || objdump.is_some()
+                || source_lines
+                || show_all
+                || !forbid_symbols.is_empty()
+                || !require_symbols.is_empty()
+            {
                 return Err(
-                    "`demo` uses embedded inputs and does not take `--policy`, `--target`, `--objdump`, or `--source-lines`"
+                    "`demo` uses embedded inputs and does not take `--policy`, `--target`, `--objdump`, `--source-lines`, `--all`, `--forbid-symbol`, or `--require-symbol`"
                         .to_owned(),
                 );
             }
         }
     }
-    Ok(Parsed::Run(Options {
+    let policy_explicit = policy.is_some();
+    Ok(Parsed::Run(Box::new(Options {
         command,
         policy: policy.unwrap_or_else(|| PathBuf::from("toolmark.toml")),
+        policy_explicit,
         target,
         objdump,
         report,
@@ -306,21 +366,44 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         format,
         explain_wipe,
         source_lines,
+        show_all,
+        forbid_symbols,
+        require_symbols,
         compiler_provenance,
         inputs,
-    }))
+    })))
 }
 
 fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Report, String> {
-    let policy_path = options.policy.display().to_string();
-    let bytes = std::fs::read(&options.policy)
-        .map_err(|error| format!("cannot read the policy {policy_path}: {error}"))?;
-    if options.evidence.is_some() {
-        receipt.bind("policy", &policy_path, &bytes);
-    }
-    let policy = Policy::parse(&bytes)
-        .map_err(|error| format!("malformed policy {policy_path}: {error}"))?;
-    match mode {
+    let has_cli_closure = !options.forbid_symbols.is_empty() || !options.require_symbols.is_empty();
+    let (mut policy, policy_path) =
+        if !options.policy_explicit && has_cli_closure && !options.policy.exists() {
+            let synthetic = Policy {
+                symbols: Vec::new(),
+                forbid_symbols: Vec::new(),
+                require_symbols: Vec::new(),
+                sha256: sha256::hex_digest(b""),
+            };
+            (synthetic, "<cli-flags>".to_owned())
+        } else {
+            let policy_path = options.policy.display().to_string();
+            let bytes = std::fs::read(&options.policy)
+                .map_err(|error| format!("cannot read the policy {policy_path}: {error}"))?;
+            if options.evidence.is_some() {
+                receipt.bind("policy", &policy_path, &bytes);
+            }
+            let policy = Policy::parse(&bytes)
+                .map_err(|error| format!("malformed policy {policy_path}: {error}"))?;
+            (policy, policy_path)
+        };
+    policy
+        .forbid_symbols
+        .extend(options.forbid_symbols.iter().cloned());
+    policy
+        .require_symbols
+        .extend(options.require_symbols.iter().cloned());
+
+    let mut report = match mode {
         Mode::Asm => {
             let mut files = Vec::new();
             for path in &options.inputs {
@@ -332,7 +415,7 @@ fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Repo
                 files.push((path.clone(), bytes));
             }
             let target = options.target.as_deref().unwrap_or_default();
-            inspect::inspect_asm(&policy, &policy_path, target, &files)
+            inspect::inspect_asm(&policy, &policy_path, target, &files)?
         }
         Mode::Linked => {
             let artifact = options.inputs.first().map_or(Path::new(""), Path::new);
@@ -346,9 +429,22 @@ fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Repo
                 options.objdump.as_deref(),
                 options.source_lines,
                 info,
-            )
+            )?
         }
+    };
+    if !options.forbid_symbols.is_empty() {
+        report.facts.push(format!(
+            "cli --forbid-symbol: {}",
+            options.forbid_symbols.join(", ")
+        ));
     }
+    if !options.require_symbols.is_empty() {
+        report.facts.push(format!(
+            "cli --require-symbol: {}",
+            options.require_symbols.join(", ")
+        ));
+    }
+    Ok(report)
 }
 
 fn compare_reports(options: &Options, receipt: &mut Evidence) -> Result<String, String> {
@@ -382,7 +478,7 @@ fn compare_reports(options: &Options, receipt: &mut Evidence) -> Result<String, 
     }
     Ok(match options.format {
         OutputFormat::Json => diff.render_json(),
-        _ => diff.render(),
+        _ => diff.render_with_options(options.show_all),
     })
 }
 
@@ -394,7 +490,11 @@ fn write_output(path: &Path, role: &str, text: &str, receipt: &mut Evidence) -> 
     Ok(())
 }
 
-fn execute(options: &Options, receipt: &mut Evidence) -> Result<String, String> {
+fn execute(
+    options: &Options,
+    receipt: &mut Evidence,
+    warnings: &mut Vec<String>,
+) -> Result<String, String> {
     let mut report = match options.command {
         Command::Compare => return compare_reports(options, receipt),
         Command::Demo => demo::run_report()?,
@@ -412,15 +512,28 @@ fn execute(options: &Options, receipt: &mut Evidence) -> Result<String, String> 
     } else {
         report.verdict().exit_code()
     };
+    if options.format != OutputFormat::Text {
+        warnings.clone_from(&report.warnings);
+    }
     if let Some(path) = &options.html {
         write_output(path, "html", &report.render_html(), receipt)?;
     }
     Ok(match options.format {
-        OutputFormat::Text if options.command == Command::Demo => demo::render_text(&report),
+        OutputFormat::Text if options.command == Command::Demo => {
+            demo::render_text_with_explain(&report, options.explain_wipe)
+        }
         OutputFormat::Text => report.render_with_explain(options.explain_wipe),
         OutputFormat::Json => report.render_json(),
         OutputFormat::Sarif => report.render_sarif(),
     })
+}
+
+fn eprint_line(line: &str) {
+    if report::should_color(std::io::stderr().is_terminal()) {
+        eprint!("{}", report::colorize_text(&format!("{line}\n")));
+    } else {
+        eprintln!("{line}");
+    }
 }
 
 /// Runs the program on `args` (without the program name) and returns its
@@ -435,7 +548,7 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
         }
         Ok(Parsed::Run(options)) => options,
         Err(message) => {
-            eprintln!("INSPECTION ERROR: {}", one_line(&message));
+            eprint_line(&format!("INSPECTION ERROR: {}", one_line(&message)));
             eprintln!(
                 "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
             );
@@ -447,34 +560,44 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
         Command::Demo => "demo",
         Command::Inspect(_) => "check",
     });
-    let text = match execute(&options, &mut receipt) {
+    let mut warnings = Vec::new();
+    let text = match execute(&options, &mut receipt, &mut warnings) {
         Ok(text) => Some(text),
         Err(message) => {
             receipt.error(&message);
-            eprintln!("INSPECTION ERROR: {}", one_line(&message));
-            eprintln!(
+            eprint_line(&format!("INSPECTION ERROR: {}", one_line(&message)));
+            eprint_line(&format!(
                 "result: INSPECTION ERROR: the inspection could not be carried out. No pass is claimed. (exit {EXIT_INSPECTION_ERROR})"
-            );
+            ));
             (options.format == OutputFormat::Sarif).then(|| report::render_sarif_error(&message))
         }
     };
+    for warning in &warnings {
+        eprint_line(&format!("warning: {}", one_line(warning)));
+    }
     if let Some(text) = text {
-        print!("{text}");
+        if options.format == OutputFormat::Text
+            && report::should_color(std::io::stdout().is_terminal())
+        {
+            print!("{}", report::colorize_text(&text));
+        } else {
+            print!("{text}");
+        }
         if let Some(path) = &options.report
             && let Err(message) = write_output(path, "report", &text, &mut receipt)
         {
             receipt.error(&message);
-            eprintln!("INSPECTION ERROR: {}", one_line(&message));
+            eprint_line(&format!("INSPECTION ERROR: {}", one_line(&message)));
         }
     }
     let exit = receipt.exit_code;
     if let Some(path) = &options.evidence
         && let Err(error) = std::fs::write(path, receipt.render())
     {
-        eprintln!(
+        eprint_line(&format!(
             "INSPECTION ERROR: cannot write the evidence envelope to {}: {error}",
             one_line(&path.display().to_string())
-        );
+        ));
         return ExitCode::from(EXIT_INSPECTION_ERROR);
     }
     ExitCode::from(exit)
@@ -578,11 +701,31 @@ mod tests {
         };
         assert_eq!(sarif.format, OutputFormat::Sarif);
 
-        let Ok(Parsed::Run(cmp)) = parse("x", &args(&["compare", "old.json", "new.json"])) else {
+        let Ok(Parsed::Run(cmp)) = parse("x", &args(&["compare", "--all", "old.json", "new.json"]))
+        else {
             panic!("compare arguments were refused");
         };
         assert_eq!(cmp.command, Command::Compare);
         assert_eq!(cmp.inputs, ["old.json", "new.json"]);
+        assert!(cmp.show_all);
+
+        let Ok(Parsed::Run(closure)) = parse(
+            "x",
+            &args(&[
+                "linked",
+                "--forbid-symbol",
+                "memcmp",
+                "--forbid-symbol=*aes*",
+                "--require-symbol",
+                "main",
+                "artifact",
+            ]),
+        ) else {
+            panic!("symbol-closure arguments were refused");
+        };
+        assert_eq!(closure.forbid_symbols, ["memcmp", "*aes*"]);
+        assert_eq!(closure.require_symbols, ["main"]);
+        assert!(!closure.policy_explicit);
 
         let Ok(Parsed::Run(dm)) = parse("x", &args(&["demo", "--json"])) else {
             panic!("demo arguments were refused");

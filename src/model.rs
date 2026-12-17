@@ -147,6 +147,8 @@ pub enum InputKind {
     RelocatableObject,
     /// Compiler-emitted assembly (`.s`).
     Assembly,
+    /// A WebAssembly binary module (`.wasm`).
+    WasmModule,
     /// Captured disassembler text replayed by a stand-in tool rather than a live binary.
     ReplayedListing,
 }
@@ -161,12 +163,13 @@ impl InputKind {
             Self::StaticArchive => "static_archive",
             Self::RelocatableObject => "relocatable_object",
             Self::Assembly => "assembly",
+            Self::WasmModule => "wasm_module",
             Self::ReplayedListing => "replayed_listing",
         }
     }
 
     /// Classifies an artifact given to `linked` mode by inspecting its binary
-    /// header bytes directly (ELF64, Mach-O 64-bit / universal, or `ar` archive).
+    /// header bytes directly (ELF, Mach-O, PE, WebAssembly, or `ar` archive).
     /// Non-binary inputs (such as captured symbol tables passed to a replay
     /// script) classify as [`Self::ReplayedListing`].
     #[must_use]
@@ -174,10 +177,16 @@ impl InputKind {
         if bytes.starts_with(b"!<arch>\n") || bytes.starts_with(b"!<thin>\n") {
             return Self::StaticArchive;
         }
-        if let Some(kind) = classify_elf64(bytes) {
+        if bytes.starts_with(b"\0asm\x01\0\0\0") {
+            return Self::WasmModule;
+        }
+        if let Some(kind) = classify_elf(bytes) {
             return kind;
         }
         if let Some(kind) = classify_macho(bytes) {
+            return kind;
+        }
+        if let Some(kind) = classify_pe(bytes) {
             return kind;
         }
         Self::ReplayedListing
@@ -234,8 +243,12 @@ fn read_u64(bytes: &[u8], at: usize, le: bool) -> Option<u64> {
     })
 }
 
-fn classify_elf64(bytes: &[u8]) -> Option<InputKind> {
-    if bytes.get(0..4) != Some(b"\x7fELF".as_slice()) || bytes.get(4) != Some(&2) {
+fn classify_elf(bytes: &[u8]) -> Option<InputKind> {
+    if bytes.get(0..4) != Some(b"\x7fELF".as_slice()) {
+        return None;
+    }
+    let class = *bytes.get(4)?;
+    if !matches!(class, 1 | 2) {
         return None;
     }
     let le = match bytes.get(5)? {
@@ -249,7 +262,7 @@ fn classify_elf64(bytes: &[u8]) -> Option<InputKind> {
         3 => {
             // ET_DYN is either a PIE executable (has PT_INTERP or DF_1_PIE) or
             // a shared library.
-            if elf64_is_pie(bytes, le) {
+            if class == 2 && elf64_is_pie(bytes, le) {
                 Some(InputKind::Executable)
             } else {
                 Some(InputKind::SharedLibrary)
@@ -257,6 +270,22 @@ fn classify_elf64(bytes: &[u8]) -> Option<InputKind> {
         }
         // ET_REL (1) and any other non-executable/non-DSO ELF types stay conservative.
         _ => Some(InputKind::RelocatableObject),
+    }
+}
+
+fn classify_pe(bytes: &[u8]) -> Option<InputKind> {
+    if !bytes.starts_with(b"MZ") {
+        return None;
+    }
+    let pe_off = usize::try_from(read_u32(bytes, 0x3c, true)?).ok()?;
+    if bytes.get(pe_off..pe_off.checked_add(4)?) != Some(b"PE\0\0".as_slice()) {
+        return None;
+    }
+    let characteristics = read_u16(bytes, pe_off.checked_add(22)?, true)?;
+    if (characteristics & 0x2000) != 0 {
+        Some(InputKind::SharedLibrary)
+    } else {
+        Some(InputKind::Executable)
     }
 }
 

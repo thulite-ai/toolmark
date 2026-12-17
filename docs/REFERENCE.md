@@ -13,15 +13,26 @@ verification coverage.
 | `shared_library` | `toolmark linked` on ELF non-PIE `ET_DYN` or Mach-O `MH_DYLIB`/`MH_BUNDLE` | Rules held on the symbols present in the linked shared library. | Callers in executables that link against it, or inlined functions. |
 | `static_archive` | `toolmark linked` on `!<arch>` / `!<thin>` `.a` / `.rlib` | Rules held on archive members before final linking. | Final post-LTO executable coverage. |
 | `relocatable_object` | `toolmark linked` on ELF `ET_REL` or Mach-O `MH_OBJECT` `.o` | Rules held on the object file before final linking. | Final post-LTO executable coverage. |
+| `wasm_module` | `toolmark linked` on `.wasm` with symbol-closure rules | `forbid_symbols` / `require_symbols` held across imports, exports, and custom `name` sections. | WebAssembly bytecode disassembly. |
 | `replayed_listing` | `toolmark linked` via a replay disassembler wrapper | Rules held on captured disassembler listings. | Verification of a live binary on disk. |
 
 ## Policy reference (`toolmark.toml`)
 
-A policy starts with `version = 1` and holds one or more `[[symbol]]` entries.
-The reader accepts a strict subset of TOML (comments, bare keys, `[[symbol]]`,
+A policy starts with `version = 1` and holds `[artifact]` / top-level symbol-closure
+keys and/or one or more `[[symbol]]` entries.
+The reader accepts a strict subset of TOML (comments, bare keys, `[artifact]`, `[[symbol]]`,
 basic/literal strings, integers, booleans, arrays of strings). Unknown keys,
 duplicate overlapping entries, empty policies, or entries with no active rule
 exit `2`.
+
+### Artifact-wide keys (top-level or `[artifact]`)
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `forbid_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any defined or undefined/imported symbol in the artifact matches any pattern (exact match or `*` glob; matches raw and demangled Rust spellings). Also available via repeatable `--forbid-symbol <pattern>`. |
+| `require_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any pattern matches zero symbols in the artifact's audited symbol table. Also available via repeatable `--require-symbol <pattern>`. |
+
+### Per-symbol keys (`[[symbol]]`)
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -48,6 +59,8 @@ exit `2`.
 | `min_barriers` | integer | With `require_wipe` (`asm` mode only): minimum matched inline-assembly barrier marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, `InlineAsm Start`/`End`). |
 | `allow_inlined` | bool | Allow the symbol to be absent from the input (reported under `not checked` instead of exit `2`). |
 | `all_matches` | bool | With `name`: check every function the name matches instead of failing as ambiguous. |
+| `follow_calls` | bool | Transitively inspect direct call and tail-call targets under the same constant-time rules (cycle-protected, depth-bounded to 16), failing closed on unchecked external or indirect targets not matching `allow_callees`. |
+| `allow_callees` | string array | With `follow_calls = true`: exact names or `*` glob patterns for known-safe external callees exempted from transitive inspection. |
 | `mode` | `"asm"` or `"linked"` | Scope this entry to one mode. |
 | `arch` | `"x86_64"`, `"aarch64"` or `"riscv64"` | Scope this entry to one architecture. |
 
@@ -58,20 +71,26 @@ exit `2`.
   or RV64 assembly. Automatically parses
   `.file` and `.loc` directives (DWARF 4 & 5) when present to attach
   `source_file` and `source_line` to rule failures.
-- **`toolmark linked --policy <file> [--target <triple>] [--objdump <path>] [--explain-wipe] [--source-lines] <artifact>`**
-  Disassembles ELF64 or 64-bit Mach-O binaries with `llvm-objdump`. Passing
+- **`toolmark linked [--policy <file>] [--target <triple>] [--objdump <path>] [--forbid-symbol <pat>]... [--require-symbol <pat>]... [--explain-wipe] [--source-lines] <artifact>`**
+  Disassembles ELF64 or 64-bit Mach-O binaries with `llvm-objdump`, or audits
+  ELF, Mach-O, PE, static archive, and WebAssembly symbol tables directly for
+  symbol-closure rules (`forbid_symbols` / `require_symbols`). Passing
   `--source-lines` invokes `llvm-objdump -d -r -z --line-numbers` to attach
   debug source `file:line` locations without relaxing strict byte-coverage
-  contiguity checks.
-- **`toolmark compare [--format text|json] [--report <file>] [--evidence <file>] <old-report.json> <new-report.json>`**
+  contiguity checks, and emits a diagnostic warning if no DWARF line info is
+  present.
+- **`toolmark compare [--all] [--format text|json] [--report <file>] [--evidence <file>] <old-report.json> <new-report.json>`**
   Diffs two schema 1 JSON reports across a compiler/LLVM upgrade, reporting
   newly failing rules, wipe-byte regressions, newly inlined/omitted symbols,
-  fixed rules, and per-symbol instruction-count deltas. Exits `0` on no
+  fixed rules, and per-symbol instruction-count deltas (unchanged `N -> N (0)`
+  symbols are suppressed by default unless `--all` is given). Exits `0` on no
   regressions, `1` when any regression is detected, and `2` on invalid inputs.
-- **`toolmark demo [--format text|json|sarif] [--report <file>] [--evidence <file>]`**
+- **`toolmark demo [--explain-wipe] [--html <file>] [--format text|json|sarif] [--report <file>] [--evidence <file>]`**
   Runs the live inspection engine on five embedded x86-64 functions (32/32
   clean wipe, 0/32 stack-copy wipe, 16/32 overlapping wipe, 24/32 overwritten
-  wipe, and secret-indexed S-box lookup) with zero LLVM required.
+  wipe, and secret-indexed S-box lookup) with zero LLVM required. Prints a
+  concise 5-row `held`/`caught` summary table by default; pass `--explain-wipe`
+  for full byte-coverage maps.
 - **`--format json` / `--json`**: Schema 1 JSON including `input_kind`,
   `claim`, `non_claims`, `caller_supplied_provenance` (separated from
   `observed`), structured `wipe_coverage` byte intervals (`zero_intervals`,

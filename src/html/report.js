@@ -41,3 +41,16 @@ for (const link of document.querySelectorAll(".source")) {
         }
     };
 }
+function openTarget(hash) {
+    if (!hash || hash.length < 2) return;
+    const target = document.getElementById(hash.slice(1));
+    if (!target) return;
+    if (target.tagName === "DETAILS") target.open = true;
+    const parentDetails = target.closest("details");
+    if (parentDetails) parentDetails.open = true;
+}
+window.addEventListener("hashchange", () => openTarget(location.hash));
+for (const anchor of document.querySelectorAll('a[href^="#"]')) {
+    anchor.addEventListener("click", () => openTarget(anchor.getAttribute("href")));
+}
+openTarget(location.hash);

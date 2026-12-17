@@ -25,6 +25,7 @@
 //! demangling are written out in [`sha256`], [`toml`] and [`demangle`].
 
 pub mod asm;
+pub mod binsym;
 pub mod cli;
 pub mod compare;
 pub mod demangle;

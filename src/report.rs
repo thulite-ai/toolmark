@@ -111,6 +111,10 @@ pub struct Report {
     pub policy_sha256: String,
     /// The symbols that were checked.
     pub symbols: Vec<SymbolReport>,
+    /// Artifact-wide symbol-closure checks (`forbid_symbols` / `require_symbols`).
+    pub artifact_checks: Vec<Check>,
+    /// Non-fatal diagnostic warnings (for example `--source-lines` without DWARF info).
+    pub warnings: Vec<String>,
     /// Policy symbols that were absent and allowed to be.
     pub not_checked: Vec<String>,
     /// Policy entries that belong to another mode or architecture.
@@ -122,6 +126,17 @@ pub struct Report {
 }
 
 impl Report {
+    /// Architecture label for display and JSON (`"wasm"` for WebAssembly
+    /// modules, otherwise [`Arch::name`]).
+    #[must_use]
+    pub const fn arch_name(&self) -> &'static str {
+        if matches!(self.input_kind, InputKind::WasmModule) {
+            "wasm"
+        } else {
+            self.arch.name()
+        }
+    }
+
     /// How the run ended. A broken rule is reported as such even when
     /// something else could not be inspected.
     #[must_use]
@@ -156,6 +171,9 @@ impl Report {
             InputKind::RelocatableObject => {
                 "relocatable-object: this run read the disassembly of a relocatable object file before final linking. It says nothing about what final linking or link-time optimization into callers does afterwards."
             }
+            InputKind::WasmModule => {
+                "wasm-module: this run audited the WebAssembly module's import, export, and custom name sections for symbol-closure policy rules."
+            }
             InputKind::ReplayedListing => {
                 "replayed-listing: this run read captured disassembler text replayed by a stand-in tool rather than a live binary. Claims apply only to the captured listing."
             }
@@ -170,13 +188,14 @@ impl Report {
             "checked {} symbol(s) in {} ({}) under policy sha256 {}",
             self.symbols.len(),
             self.input_kind,
-            self.arch,
+            self.arch_name(),
             self.policy_sha256
         ));
         let passed_rules: BTreeSet<&str> = self
             .symbols
             .iter()
             .flat_map(|s| &s.checks)
+            .chain(&self.artifact_checks)
             .filter(|c| c.passed)
             .map(|c| c.rule)
             .collect();
@@ -207,6 +226,15 @@ impl Report {
                 "timing_profile" => {
                     "passing symbols met the configured instruction profile including its permitted glue"
                 }
+                "forbid_symbols" => {
+                    "none of the forbidden symbol patterns appeared in the artifact's audited symbol table"
+                }
+                "require_symbols" => {
+                    "every required symbol pattern matched at least one symbol in the artifact's audited symbol table"
+                }
+                "follow_calls" => {
+                    "every non-allowlisted direct callee reachable from passing symbols satisfied the caller's constant-time rules within the call-depth bound"
+                }
                 _ => continue,
             };
             out.push(line.to_owned());
@@ -229,6 +257,10 @@ impl Report {
             )),
             InputKind::Executable | InputKind::SharedLibrary => out.push(
                 "linked inspection covers only symbols still present in the artifact; functions inlined away or stripped cannot be checked"
+                    .to_owned(),
+            ),
+            InputKind::WasmModule => out.push(
+                "WebAssembly inspection audits module imports, exports, and optional name sections only; bytecode instruction bodies are not disassembled"
                     .to_owned(),
             ),
             InputKind::ReplayedListing => out.push(
@@ -279,6 +311,11 @@ impl Report {
         if self.caller_supplied_provenance.is_some() {
             out.push(CALLER_SUPPLIED_PROVENANCE_NOTE.to_owned());
         }
+        for fact in &self.facts {
+            if let Some(nc) = fact.strip_prefix("non-claim: ") {
+                out.push(nc.to_owned());
+            }
+        }
         out
     }
 
@@ -301,7 +338,12 @@ impl Report {
         let _ = writeln!(out, "mode: {}", self.mode);
         let _ = writeln!(out, "input kind: {}", self.input_kind);
         let _ = writeln!(out, "claim: {}", self.claim());
-        let _ = writeln!(out, "target: {} ({})", one_line(&self.target), self.arch);
+        let _ = writeln!(
+            out,
+            "target: {} ({})",
+            one_line(&self.target),
+            self.arch_name()
+        );
         for input in &self.inputs {
             let _ = writeln!(out, "input: {}", one_line(&input.path));
             let _ = writeln!(out, "input sha256: {}", one_line(&input.sha256));
@@ -313,6 +355,29 @@ impl Report {
         let _ = writeln!(out, "policy sha256: {}", one_line(&self.policy_sha256));
         if let Some(text) = &self.caller_supplied_provenance {
             let _ = writeln!(out, "caller_supplied_provenance: {}", one_line(text));
+        }
+        for warning in &self.warnings {
+            let _ = writeln!(out, "warning: {}", one_line(warning));
+        }
+
+        if !self.artifact_checks.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nartifact symbol closure ({} checks):",
+                self.artifact_checks.len()
+            );
+            for check in &self.artifact_checks {
+                let state = if check.passed { "ok" } else { "FAILED" };
+                let _ = writeln!(
+                    out,
+                    "  {}: {state}: {}",
+                    one_line(check.rule),
+                    one_line(&check.summary)
+                );
+                for line in &check.observed {
+                    let _ = writeln!(out, "    {}", one_line(line));
+                }
+            }
         }
 
         let _ = writeln!(
@@ -404,16 +469,26 @@ impl Report {
             InputKind::RelocatableObject => {
                 "This is a relocatable-object claim only (not a final linked executable)."
             }
+            InputKind::WasmModule => {
+                "This is a WebAssembly symbol-closure claim only (bytecode was not disassembled)."
+            }
             InputKind::ReplayedListing => "This is a replayed-listing claim only.",
         };
         let line = match self.verdict() {
+            Verdict::Pass if self.symbols.is_empty() && !self.artifact_checks.is_empty() => {
+                format!(
+                    "PASS: every artifact symbol-closure rule ({}) held on the {} input. {pass_claim}",
+                    self.artifact_checks.len(),
+                    self.mode,
+                )
+            }
             Verdict::Pass => format!(
                 "PASS: every rule held on {} symbol(s) of the {} input. {pass_claim}",
                 self.symbols.len(),
                 self.mode,
             ),
             Verdict::RuleFailure => format!(
-                "RULE FAILURE: {} instruction(s) break a rule{}.",
+                "RULE FAILURE: {} finding(s) break a rule{}.",
                 self.failures.len(),
                 if self.errors.is_empty() {
                     String::new()
@@ -460,7 +535,7 @@ impl Report {
             field("input_kind", Json::str(self.input_kind.name())),
             field("claim", Json::str(self.claim())),
             field("target", Json::str(&self.target)),
-            field("arch", Json::str(self.arch.name())),
+            field("arch", Json::str(self.arch_name())),
             field(
                 "exit_code",
                 Json::Uint(u64::from(self.verdict().exit_code())),
@@ -504,6 +579,10 @@ impl Report {
                         Json::Arr(self.symbols.iter().map(symbol_json).collect()),
                     ),
                     field(
+                        "artifact_checks",
+                        Json::Arr(self.artifact_checks.iter().map(check_json).collect()),
+                    ),
+                    field(
                         "allowed_inlined_omitted",
                         Json::Arr(self.not_checked.iter().map(Json::str).collect()),
                     ),
@@ -524,6 +603,10 @@ impl Report {
             field(
                 "inspection_errors",
                 Json::Arr(self.errors.iter().map(Json::str).collect()),
+            ),
+            field(
+                "warnings",
+                Json::Arr(self.warnings.iter().map(Json::str).collect()),
             ),
             field(
                 "non_claims",
@@ -571,7 +654,7 @@ impl Report {
             .map(|f| sarif_result_json(f, fallback_uri))
             .collect();
 
-        let notifications_json: Vec<Json> = self
+        let mut notifications_json: Vec<Json> = self
             .errors
             .iter()
             .map(|error| {
@@ -581,6 +664,15 @@ impl Report {
                 ])
             })
             .collect();
+        for warning in &self.warnings {
+            notifications_json.push(Json::Obj(vec![
+                field("level", Json::str("warning")),
+                field(
+                    "message",
+                    Json::Obj(vec![field("text", Json::str(warning))]),
+                ),
+            ]));
+        }
 
         let execution_successful = self.errors.is_empty();
         let sarif = Json::Obj(vec![
@@ -623,7 +715,7 @@ impl Report {
                                     field("input_kind", Json::str(self.input_kind.name())),
                                     field("claim", Json::str(self.claim())),
                                     field("target", Json::str(&self.target)),
-                                    field("arch", Json::str(self.arch.name())),
+                                    field("arch", Json::str(self.arch_name())),
                                     field("policy_path", Json::str(&self.policy_path)),
                                     field("policy_sha256", Json::str(&self.policy_sha256)),
                                     field(
@@ -657,7 +749,9 @@ impl Report {
         receipt.claims = self.claims();
         receipt.non_claims.extend(self.non_claims());
         receipt.details = self.report_json();
-        receipt.subject("policy", &self.policy_path, &self.policy_sha256);
+        if self.policy_path != "<cli-flags>" {
+            receipt.subject("policy", &self.policy_path, &self.policy_sha256);
+        }
         let role = if self.mode == Mode::Asm {
             "assembly"
         } else {
@@ -844,6 +938,13 @@ fn sarif_rule_description(rule: &str) -> &'static str {
         }
         "require_wipe_in_loop" => "Require a counted wipe operation on a reachable cycle",
         "require_call_in_loop" => "Require a counted wipe helper call on a reachable cycle",
+        "forbid_symbols" => "Disallow symbols matching forbidden patterns anywhere in the artifact",
+        "require_symbols" => {
+            "Require at least one symbol matching each required pattern in the artifact"
+        }
+        "follow_calls" => {
+            "Transitively check direct callees under the caller's constant-time rules"
+        }
         _ => "Toolmark constant-time or wipe policy rule",
     }
 }
@@ -1090,4 +1191,152 @@ fn path_uri(path: &str) -> String {
         }
     }
     out
+}
+
+/// Whether subtle ANSI colors should be emitted for an output stream.
+/// Honors `NO_COLOR` (<https://no-color.org/>), `TERM=dumb`, and non-TTY streams.
+#[must_use]
+pub(crate) fn should_color(is_tty: bool) -> bool {
+    is_tty
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        && std::env::var_os("TERM").is_none_or(|value| value != "dumb")
+}
+
+/// Applies subtle ANSI colors to human-readable text output for TTY terminals
+/// (`PASS`, `RULE FAILURE`, `INSPECTION ERROR`, warnings, and wipe-map bytes).
+#[must_use]
+pub(crate) fn colorize_text(text: &str) -> String {
+    const GREEN: &str = "\x1b[32m";
+    const BOLD_GREEN: &str = "\x1b[1;32m";
+    const RED: &str = "\x1b[31m";
+    const BOLD_RED: &str = "\x1b[1;31m";
+    const BOLD_AMBER: &str = "\x1b[1;33m";
+    const RESET: &str = "\x1b[0m";
+
+    let mut out = String::with_capacity(text.len().saturating_add(128));
+    for line in text.split_inclusive('\n') {
+        let (body, nl) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
+        let colored = if let Some(rest) = body.strip_prefix("result: PASS:") {
+            format!("result: {BOLD_GREEN}PASS{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("result: RULE FAILURE:") {
+            format!("result: {BOLD_RED}RULE FAILURE{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("result: INSPECTION ERROR:") {
+            format!("result: {BOLD_AMBER}INSPECTION ERROR{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("result: NO REGRESSIONS") {
+            format!("result: {BOLD_GREEN}NO REGRESSIONS{RESET}{rest}")
+        } else if let Some(rest) = body.strip_prefix("result: REGRESSION DETECTED") {
+            format!("result: {BOLD_RED}REGRESSION DETECTED{RESET}{rest}")
+        } else if let Some(rest) = body.strip_prefix("  RULE FAILURE:") {
+            format!("  {BOLD_RED}RULE FAILURE{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("  INSPECTION ERROR:") {
+            format!("  {BOLD_AMBER}INSPECTION ERROR{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("  REGRESSION:") {
+            format!("  {BOLD_RED}REGRESSION{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("  WIPE REGRESSION:") {
+            format!("  {BOLD_RED}WIPE REGRESSION{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("  OMITTED:") {
+            format!("  {BOLD_AMBER}OMITTED{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("  FIXED:") {
+            format!("  {BOLD_GREEN}FIXED{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("warning:") {
+            format!("{BOLD_AMBER}warning{RESET}:{rest}")
+        } else if let Some(rest) = body.strip_prefix("INSPECTION ERROR:") {
+            format!("{BOLD_AMBER}INSPECTION ERROR{RESET}:{rest}")
+        } else if is_wipe_map_bar(body) {
+            colorize_wipe_bar(body, GREEN, RED, RESET)
+        } else if body.contains("█ = proven zero, ? = not established") {
+            body.replace(
+                "█ = proven zero, ? = not established",
+                &format!("{GREEN}█{RESET} = proven zero, {RED}?{RESET} = not established"),
+            )
+        } else if let Some((left, right)) = body.split_once(": ok: ") {
+            format!("{left}: {GREEN}ok{RESET}: {right}")
+        } else if let Some((left, right)) = body.split_once(": FAILED: ") {
+            format!("{left}: {BOLD_RED}FAILED{RESET}: {right}")
+        } else if let Some(prefix) = body.strip_suffix("  held") {
+            format!("{prefix}  {GREEN}held{RESET}")
+        } else if let Some(prefix) = body.strip_suffix("  caught") {
+            format!("{prefix}  {BOLD_RED}caught{RESET}")
+        } else {
+            body.to_owned()
+        };
+        out.push_str(&colored);
+        out.push_str(nl);
+    }
+    out
+}
+
+fn is_wipe_map_bar(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with('[')
+        && trimmed.contains("..")
+        && trimmed.contains(")  ")
+        && (trimmed.contains('█') || trimmed.contains('?'))
+}
+
+fn colorize_wipe_bar(line: &str, green: &str, red: &str, reset: &str) -> String {
+    let Some(split) = line.find(")  ") else {
+        return line.to_owned();
+    };
+    let bar_start = split.saturating_add(3);
+    let prefix = line.get(..bar_start).unwrap_or("");
+    let tail = line.get(bar_start..).unwrap_or("");
+    let bar_end = tail.find("  (").unwrap_or(tail.len());
+    let bar = tail.get(..bar_end).unwrap_or("");
+    let suffix = tail.get(bar_end..).unwrap_or("");
+    let mut out = String::with_capacity(line.len().saturating_add(32));
+    out.push_str(prefix);
+    let mut active: Option<&str> = None;
+    for ch in bar.chars() {
+        let want = match ch {
+            '█' => Some(green),
+            '?' => Some(red),
+            _ => None,
+        };
+        if active != want {
+            if active.is_some() {
+                out.push_str(reset);
+            }
+            if let Some(code) = want {
+                out.push_str(code);
+            }
+            active = want;
+        }
+        out.push(ch);
+    }
+    if active.is_some() {
+        out.push_str(reset);
+    }
+    out.push_str(suffix);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{colorize_text, should_color};
+
+    #[test]
+    fn colorizer_highlights_verdicts_and_wipe_bars_and_respects_non_tty() {
+        assert!(!should_color(false));
+        let sample = "\
+warning: --source-lines: no DWARF line info found
+    min_wipe_bytes: FAILED: 24 bytes
+        [0..32)  ????????████████████████████████  (24/32 B zero)
+  RULE FAILURE: f: forbid_division: `divq %rsi`
+result: PASS: every rule held
+result: RULE FAILURE: 1 finding(s)
+result: INSPECTION ERROR: 1 problem(s)
+  demo_arg_wipe           32/32 B of arg0 proven zero         held
+  demo_sbox_lookup        secret-indexed S-box load caught    caught
+";
+        let colored = colorize_text(sample);
+        assert!(colored.contains("\x1b[1;33mwarning\x1b[0m:"));
+        assert!(colored.contains("\x1b[1;31mFAILED\x1b[0m:"));
+        assert!(colored.contains("\x1b[31m????????\x1b[0m\x1b[32m████████████████████████\x1b[0m"));
+        assert!(colored.contains("\x1b[1;31mRULE FAILURE\x1b[0m"));
+        assert!(colored.contains("\x1b[1;32mPASS\x1b[0m"));
+        assert!(colored.contains("\x1b[1;33mINSPECTION ERROR\x1b[0m"));
+        assert!(colored.contains("\x1b[32mheld\x1b[0m"));
+        assert!(colored.contains("\x1b[1;31mcaught\x1b[0m"));
+    }
 }

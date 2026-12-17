@@ -34,6 +34,38 @@ use crate::toml::{self, Entry, Value};
 /// The only policy version this release reads.
 pub const POLICY_VERSION: i64 = 1;
 
+/// Matches `text` against `pattern` where `*` matches any sequence of zero or
+/// more characters. Runs in deterministic `O(pattern.len() * text.len())` time
+/// with no recursion.
+#[must_use]
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut p_idx, mut t_idx) = (0_usize, 0_usize);
+    let mut star_pat: Option<usize> = None;
+    let mut star_txt = 0_usize;
+    while t_idx < t.len() {
+        if p.get(p_idx) == t.get(t_idx) {
+            p_idx = p_idx.saturating_add(1);
+            t_idx = t_idx.saturating_add(1);
+        } else if p.get(p_idx) == Some(&b'*') {
+            star_pat = Some(p_idx);
+            p_idx = p_idx.saturating_add(1);
+            star_txt = t_idx;
+        } else if let Some(sp) = star_pat {
+            p_idx = sp.saturating_add(1);
+            star_txt = star_txt.saturating_add(1);
+            t_idx = star_txt;
+        } else {
+            return false;
+        }
+    }
+    while p.get(p_idx) == Some(&b'*') {
+        p_idx = p_idx.saturating_add(1);
+    }
+    p_idx == p.len()
+}
+
 /// How an entry picks its symbols.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
@@ -231,6 +263,13 @@ pub struct SymbolRule {
     /// With `name`: check every function the name matches, where otherwise
     /// more than one match is an error.
     pub all_matches: bool,
+    /// Transitively inspect direct call and tail-call targets under the same
+    /// constant-time rules, failing closed on unchecked external helpers not
+    /// listed in [`SymbolRule::allow_callees`].
+    pub follow_calls: bool,
+    /// With `follow_calls`: exact names or `*` glob patterns for known-safe
+    /// external callees exempted from transitive inspection.
+    pub allow_callees: Vec<String>,
     /// 1-based line of the entry's header in the policy file.
     pub line: usize,
 }
@@ -240,6 +279,36 @@ impl SymbolRule {
     #[must_use]
     pub fn applies(&self, mode: Mode, arch: Arch) -> bool {
         self.mode.is_none_or(|m| m == mode) && self.arch.is_none_or(|a| a == arch)
+    }
+
+    /// Whether the entry turns on at least one non-wipe constant-time or
+    /// instruction rule that [`SymbolRule::follow_calls`] propagates to callees.
+    #[must_use]
+    pub fn has_ct_rules(&self) -> bool {
+        self.forbid_division
+            || self.no_float_div
+            || !self.forbid_mnemonics.is_empty()
+            || self.no_branches
+            || self.slice_ct_eq
+            || self.fixed_addresses
+            || self.timing_profile.is_some()
+    }
+
+    /// Clones the entry with wipe-specific rules cleared, used when checking
+    /// transitive callees discovered by [`SymbolRule::follow_calls`].
+    #[must_use]
+    pub fn without_wipe(&self) -> Self {
+        let mut copy = self.clone();
+        copy.require_wipe = false;
+        copy.min_wipe_ops = 1;
+        copy.min_barriers = 0;
+        copy.min_memset_bytes = 0;
+        copy.min_wipe_bytes = 0;
+        copy.required_zero_ranges.clear();
+        copy.require_wipe_in_loop = false;
+        copy.require_call_in_loop = None;
+        copy.wipe_calls.clear();
+        copy
     }
 
     /// The scope of the entry as text, empty when it applies everywhere.
@@ -261,6 +330,10 @@ impl SymbolRule {
 pub struct Policy {
     /// The entries, in file order.
     pub symbols: Vec<SymbolRule>,
+    /// Artifact-wide forbidden symbol patterns (exact match or `*` glob).
+    pub forbid_symbols: Vec<String>,
+    /// Artifact-wide required symbol patterns (exact match or `*` glob).
+    pub require_symbols: Vec<String>,
     /// SHA-256 of the file's bytes, in hexadecimal.
     pub sha256: String,
 }
@@ -395,6 +468,10 @@ impl Policy {
     ///
     /// # Errors
     /// Returns the first thing wrong with the file.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "top-level, [artifact], and [[symbol]] table checks read cleanly in one pass"
+    )]
     pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Err(PolicyError("the file is not UTF-8 text".to_owned()));
@@ -402,15 +479,56 @@ impl Policy {
         let doc = toml::parse(text)?;
         let mut version = None;
         let mut symbols = Vec::new();
+        let mut forbid_symbols: Option<(Vec<String>, usize)> = None;
+        let mut require_symbols: Option<(Vec<String>, usize)> = None;
         for table in &doc.tables {
             if table.name.is_empty() {
                 for entry in &table.entries {
-                    if entry.key != "version" {
-                        return bad(entry.line, format!("unknown key `{}`", entry.key));
+                    match entry.key.as_str() {
+                        "version" => match entry.value {
+                            Value::Int(number) => version = Some((number, entry.line)),
+                            _ => return bad(entry.line, "`version` must be an integer"),
+                        },
+                        "forbid_symbols" => {
+                            forbid_symbols = Some((as_names(entry)?, entry.line));
+                        }
+                        "require_symbols" => {
+                            require_symbols = Some((as_names(entry)?, entry.line));
+                        }
+                        other => return bad(entry.line, format!("unknown key `{other}`")),
                     }
-                    match entry.value {
-                        Value::Int(number) => version = Some((number, entry.line)),
-                        _ => return bad(entry.line, "`version` must be an integer"),
+                }
+            } else if table.name == "artifact" && !table.is_array {
+                for entry in &table.entries {
+                    match entry.key.as_str() {
+                        "forbid_symbols" => {
+                            if let Some((_, prev)) = forbid_symbols {
+                                return bad(
+                                    entry.line,
+                                    format!(
+                                        "`forbid_symbols` was already set at line {prev}; set it either at top level or in `[artifact]`"
+                                    ),
+                                );
+                            }
+                            forbid_symbols = Some((as_names(entry)?, entry.line));
+                        }
+                        "require_symbols" => {
+                            if let Some((_, prev)) = require_symbols {
+                                return bad(
+                                    entry.line,
+                                    format!(
+                                        "`require_symbols` was already set at line {prev}; set it either at top level or in `[artifact]`"
+                                    ),
+                                );
+                            }
+                            require_symbols = Some((as_names(entry)?, entry.line));
+                        }
+                        other => {
+                            return bad(
+                                entry.line,
+                                format!("unknown key `{other}` in `[artifact]`"),
+                            );
+                        }
                     }
                 }
             } else if table.name == "symbol" && table.is_array {
@@ -419,7 +537,7 @@ impl Policy {
                 return bad(
                     table.line,
                     format!(
-                        "unknown table `{}` (the only table is `[[symbol]]`)",
+                        "unknown table `{}` (the only tables are `[artifact]` and `[[symbol]]`)",
                         table.name
                     ),
                 );
@@ -441,9 +559,11 @@ impl Policy {
             }
             Some(_) => {}
         }
-        if symbols.is_empty() {
+        let forbid_symbols = forbid_symbols.map_or_else(Vec::new, |(list, _)| list);
+        let require_symbols = require_symbols.map_or_else(Vec::new, |(list, _)| list);
+        if symbols.is_empty() && forbid_symbols.is_empty() && require_symbols.is_empty() {
             return Err(PolicyError(
-                "the policy has no `[[symbol]]` entry, so it would check nothing".to_owned(),
+                "the policy has no `[[symbol]]` entry or artifact symbol rule, so it would check nothing".to_owned(),
             ));
         }
         for (idx, later) in symbols.iter().enumerate() {
@@ -468,6 +588,8 @@ impl Policy {
         }
         Ok(Self {
             symbols,
+            forbid_symbols,
+            require_symbols,
             sha256: sha256::hex_digest(bytes),
         })
     }
@@ -508,6 +630,8 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         wipe_calls: Vec::new(),
         allow_inlined: false,
         all_matches: false,
+        follow_calls: false,
+        allow_callees: Vec::new(),
         line: table.line,
     };
     let mut branch_key = false;
@@ -612,6 +736,8 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
             "wipe_calls" => rule.wipe_calls = as_names(entry)?,
             "allow_inlined" => rule.allow_inlined = as_bool(entry)?,
             "all_matches" => rule.all_matches = as_bool(entry)?,
+            "follow_calls" => rule.follow_calls = as_bool(entry)?,
+            "allow_callees" => rule.allow_callees = as_names(entry)?,
             other => return bad(entry.line, format!("unknown key `{other}`")),
         }
     }
@@ -705,6 +831,15 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         return bad(
             table.line,
             "`all_matches` goes with `name`; a group selector always checks every match",
+        );
+    }
+    if !rule.allow_callees.is_empty() && !rule.follow_calls {
+        return bad(table.line, "`allow_callees` needs `follow_calls = true`");
+    }
+    if rule.follow_calls && !rule.has_ct_rules() {
+        return bad(
+            table.line,
+            "`follow_calls` needs at least one constant-time rule (forbid_division, no_float_div, forbid_mnemonics, no_branches, slice_ct_eq, fixed_addresses, or timing_profile)",
         );
     }
     Ok(rule)
@@ -997,5 +1132,70 @@ forbid_division = true
             let error = rule(body).unwrap_err();
             assert!(error.0.contains(needle), "{body:?} gave {error}");
         }
+    }
+
+    #[test]
+    fn reads_artifact_symbol_closure_follow_calls_and_glob_match() {
+        use super::glob_match;
+
+        assert!(glob_match("memcmp", "memcmp"));
+        assert!(!glob_match("memcmp", "wmemcmp"));
+        assert!(glob_match("*memcmp*", "__memcmp_avx2"));
+        assert!(glob_match("crypto::*", "crypto::aes::encrypt"));
+        assert!(glob_match("*div*", "__udivti3"));
+        assert!(!glob_match("*_div*", "__udivti3"));
+        assert!(glob_match("*_div*", "__divti3"));
+        assert!(glob_match("a*b*c", "axxxbyyyc"));
+        assert!(!glob_match("a*b*c", "axxxbyyy"));
+        assert!(glob_match("*", ""));
+
+        // [artifact] table without [[symbol]] is valid.
+        let art = Policy::parse(
+            b"version = 1\n[artifact]\nforbid_symbols = ['memcmp', '*aes*']\nrequire_symbols = ['main']\n",
+        )
+        .unwrap();
+        assert!(art.symbols.is_empty());
+        assert_eq!(art.forbid_symbols, ["memcmp", "*aes*"]);
+        assert_eq!(art.require_symbols, ["main"]);
+
+        // Top-level keys also work.
+        let top = Policy::parse(b"version = 1\nforbid_symbols = ['bcmp']\n").unwrap();
+        assert_eq!(top.forbid_symbols, ["bcmp"]);
+
+        // Duplicate top-level + [artifact] rejected.
+        assert!(
+            Policy::parse(
+                b"version = 1\nforbid_symbols = ['a']\n[artifact]\nforbid_symbols = ['b']\n"
+            )
+            .unwrap_err()
+            .0
+            .contains("already set")
+        );
+
+        // follow_calls + allow_callees on [[symbol]]
+        let fc = Policy::parse(
+            b"version = 1\n[[symbol]]\nname = 'entry'\nforbid_division = true\nfollow_calls = true\nallow_callees = ['core::hint::*']\n",
+        )
+        .unwrap();
+        assert!(fc.symbols[0].follow_calls);
+        assert_eq!(fc.symbols[0].allow_callees, ["core::hint::*"]);
+
+        // allow_callees without follow_calls fails; follow_calls with wipe-only fails.
+        assert!(
+            Policy::parse(
+                b"version = 1\n[[symbol]]\nname = 'a'\nforbid_division = true\nallow_callees = ['x']\n"
+            )
+            .unwrap_err()
+            .0
+            .contains("needs `follow_calls = true`")
+        );
+        assert!(
+            Policy::parse(
+                b"version = 1\n[[symbol]]\nname = 'a'\nrequire_wipe = true\nfollow_calls = true\n"
+            )
+            .unwrap_err()
+            .0
+            .contains("needs at least one constant-time rule")
+        );
     }
 }

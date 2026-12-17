@@ -372,9 +372,21 @@ impl Comparison {
         u8::from(self.has_regressions())
     }
 
-    /// Renders a human-readable comparison report.
+    /// Renders a human-readable comparison report, suppressing unchanged
+    /// zero-delta symbols by default.
     #[must_use]
     pub fn render(&self) -> String {
+        self.render_with_options(false)
+    }
+
+    /// Renders a human-readable comparison report. When `show_all` is `true`,
+    /// also lists symbols with zero instruction-count delta (`N -> N (0)`).
+    #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "each regression section renders top-to-bottom in report order"
+    )]
+    pub fn render_with_options(&self, show_all: bool) -> String {
         use crate::report::one_line;
         let mut out = self.header();
         let _ = writeln!(out, "\nnewly failing rules ({}):", self.newly_failing.len());
@@ -431,21 +443,51 @@ impl Comparison {
             }
         }
 
-        let _ = writeln!(
-            out,
-            "\ninstruction-count deltas ({}):",
-            self.instruction_deltas.len()
-        );
-        for item in &self.instruction_deltas {
-            let sign = if item.delta > 0 { "+" } else { "" };
+        let changed: Vec<&InsnDelta> = self
+            .instruction_deltas
+            .iter()
+            .filter(|d| d.delta != 0)
+            .collect();
+        let unchanged = self.instruction_deltas.len().saturating_sub(changed.len());
+        if show_all {
             let _ = writeln!(
                 out,
-                "  {}: {} -> {} ({sign}{})",
-                one_line(&item.symbol),
-                item.old_insns,
-                item.new_insns,
-                item.delta
+                "\ninstruction-count deltas ({}):",
+                self.instruction_deltas.len()
             );
+            for item in &self.instruction_deltas {
+                let sign = if item.delta > 0 { "+" } else { "" };
+                let _ = writeln!(
+                    out,
+                    "  {}: {} -> {} ({sign}{})",
+                    one_line(&item.symbol),
+                    item.old_insns,
+                    item.new_insns,
+                    item.delta
+                );
+            }
+        } else if changed.is_empty() {
+            let _ = writeln!(
+                out,
+                "\ninstruction-count deltas: none ({unchanged} unchanged)"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "\ninstruction-count deltas ({} changed, {unchanged} unchanged):",
+                changed.len()
+            );
+            for item in changed {
+                let sign = if item.delta > 0 { "+" } else { "" };
+                let _ = writeln!(
+                    out,
+                    "  {}: {} -> {} ({sign}{})",
+                    one_line(&item.symbol),
+                    item.old_insns,
+                    item.new_insns,
+                    item.delta
+                );
+            }
         }
 
         if self.has_regressions() {

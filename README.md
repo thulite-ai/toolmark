@@ -7,8 +7,9 @@ binaries (`linked`), from one policy file (`toolmark.toml`).
 Try it immediately with zero LLVM installed:
 
 ```sh
-cargo install --path .
-toolmark demo
+cargo run -- demo                  # concise 5-case summary table
+toolmark demo --explain-wipe       # full byte-coverage maps and findings
+toolmark demo --html demo.html     # interactive offline Vein HTML report
 ```
 
 ## Four broken wipes operation-counting misses
@@ -72,11 +73,17 @@ Write `toolmark.toml`:
 ```toml
 version = 1
 
+[artifact]
+forbid_symbols = ["memcmp", "bcmp", "__udivti3"]
+require_symbols = ["mycrate::sbox::substitute"]
+
 [[symbol]]
 name = "mycrate::sbox::substitute"
 forbid_division = true
 no_branches = true
 fixed_addresses = true
+follow_calls = true               # transitively check direct callees (fail closed on external helpers)
+allow_callees = ["core::hint::*"]
 timing_profile = "intel-doit"     # or "arm-dit" on aarch64 (arch-checked, SHA-256-digested)
 
 [[symbol]]
@@ -87,8 +94,8 @@ min_wipe_bytes = 32               # or required_zero_ranges = ["0..32", "64..96"
 wipe_target = "arg0"
 ```
 
-Run before LTO (`asm`), after linking (`linked`), and across compiler upgrades
-(`compare`):
+Run before LTO (`asm`), after linking (`linked`), on artifact symbol tables
+(`--forbid-symbol` / `--require-symbol`), and across compiler upgrades (`compare`):
 
 ```sh
 # Pre-LTO per-crate assembly (.file/.loc source lines attached automatically):
@@ -99,7 +106,10 @@ toolmark asm --target x86_64-unknown-linux-gnu --explain-wipe target/mycrate.s
 cargo build --release
 toolmark linked --explain-wipe --source-lines --format sarif --evidence evidence.json target/release/myapp
 
-# Diff two JSON reports across a compiler or LLVM upgrade:
+# Standalone binary symbol-closure audit (ELF, Mach-O, PE, or WebAssembly; no policy file needed):
+toolmark linked --forbid-symbol '*aes*' --forbid-symbol memcmp --require-symbol main target/release/myapp
+
+# Diff two JSON reports across a compiler or LLVM upgrade (unchanged deltas suppressed; --all to list all):
 toolmark compare --evidence diff.json baseline.json candidate.json
 ```
 

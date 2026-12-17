@@ -119,10 +119,16 @@ pub fn run_report() -> Result<Report, String> {
     )
 }
 
-/// Renders the human-readable demo banner, compact 5-case table, and full
-/// `--explain-wipe` report.
+/// Renders the compact 5-case human-readable demo summary table.
 #[must_use]
 pub fn render_text(report: &Report) -> String {
+    render_text_with_explain(report, false)
+}
+
+/// Renders the human-readable demo summary table, and when `explain_wipe` is
+/// `true` appends the full `--explain-wipe` byte-coverage report.
+#[must_use]
+pub fn render_text_with_explain(report: &Report, explain_wipe: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -135,14 +141,18 @@ pub fn render_text(report: &Report) -> String {
     );
     let _ = writeln!(
         out,
-        "  ----------------------  ----------------------------------  ---------------------"
+        "  ----------------------  ----------------------------------  -------"
     );
+    let mut held = 0_usize;
+    let mut caught = 0_usize;
     for sym in &report.symbols {
         let passed = sym.checks.iter().all(|c| c.passed);
         let status = if passed {
-            "PASS (exit 0)"
+            held = held.saturating_add(1);
+            "held"
         } else {
-            "RULE FAILURE (exit 1)"
+            caught = caught.saturating_add(1);
+            "caught"
         };
         let detail = if let Some(cov) = sym.checks.iter().find_map(|c| c.wipe_coverage.as_ref()) {
             let floor = cov.floor_bytes.unwrap_or(0);
@@ -166,15 +176,28 @@ pub fn render_text(report: &Report) -> String {
             crate::report::one_line(&detail)
         );
     }
-    let _ = writeln!(out, "\n--- full --explain-wipe report ---\n");
-    out.push_str(&report.render_with_explain(true));
+    let _ = writeln!(
+        out,
+        "\n{held} held, {caught} caught across {} embedded x86-64 cases (demo exit 0).",
+        report.symbols.len()
+    );
+    if explain_wipe {
+        let _ = writeln!(out, "\n--- full --explain-wipe report ---\n");
+        out.push_str(&report.render_with_explain(true));
+    } else {
+        let _ = writeln!(
+            out,
+            "Run `toolmark demo --explain-wipe` for byte-coverage maps and full findings,\n\
+             or `toolmark demo --html demo.html` for an interactive offline report."
+        );
+    }
     out
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "demo fixtures are compiled in")]
 mod tests {
-    use super::{render_text, run_report};
+    use super::{render_text, render_text_with_explain, run_report};
     use crate::report::Verdict;
 
     #[test]
@@ -184,7 +207,18 @@ mod tests {
         assert_eq!(report.errors, [] as [String; 0]);
         assert_eq!(report.symbols.len(), 5);
         assert!(report.symbols[0].checks.iter().all(|c| c.passed));
-        let text = render_text(&report);
+
+        // Default demo output is the crisp 5-row summary table using held/caught.
+        let summary = render_text(&report);
+        assert!(summary.contains("demo_arg_wipe"));
+        assert!(summary.contains("held"));
+        assert!(summary.contains("caught"));
+        assert!(summary.contains("1 held, 4 caught"));
+        assert!(!summary.contains("RULE FAILURE (exit 1)"));
+        assert!(!summary.contains("--- full --explain-wipe report ---"));
+
+        // --explain-wipe appends the full byte maps and detailed findings.
+        let text = render_text_with_explain(&report, true);
         assert!(text.contains("████████████████████████████████"));
         assert!(text.contains("????????????????????????????????"));
         assert!(text.contains("████████████████????????????????"));

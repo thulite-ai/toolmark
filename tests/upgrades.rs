@@ -489,14 +489,26 @@ fn compare_detects_newly_failing_wipe_regressions_insn_deltas_and_omitted_symbol
     ])
     .expect_exit(1);
 
-    // Self-compare has zero regressions -> exit 0.
+    // Self-compare has zero regressions -> exit 0 and suppresses unchanged lines by default.
     gate(&[
         "compare",
         old_json.to_str().unwrap(),
         old_json.to_str().unwrap(),
     ])
     .expect_exit(0)
-    .expect_text("NO REGRESSIONS");
+    .expect_text("NO REGRESSIONS")
+    .expect_text("3 unchanged")
+    .expect_no_text("sel: 2 -> 2 (0)");
+
+    // With --all, unchanged zero-delta symbols are listed.
+    gate(&[
+        "compare",
+        "--all",
+        old_json.to_str().unwrap(),
+        old_json.to_str().unwrap(),
+    ])
+    .expect_exit(0)
+    .expect_text("sel: 2 -> 2 (0)");
 
     // Diff old vs new -> exit 1 with all 4 categories.
     let cmp_text = gate(&[
@@ -705,6 +717,7 @@ fn sarif_sets_execution_successful_false_on_exit_two_and_evidence_envelope_has_r
 fn demo_subcommand_runs_without_llvm_in_text_json_and_sarif() {
     let dir = scratch("demo");
     let ev = dir.join("demo-ev.json");
+    // Default `toolmark demo` prints ONLY the crisp 5-row summary table (held / caught).
     gate(&["demo", "--evidence", ev.to_str().unwrap()])
         .expect_exit(0)
         .expect_text("demo_arg_wipe")
@@ -712,6 +725,15 @@ fn demo_subcommand_runs_without_llvm_in_text_json_and_sarif() {
         .expect_text("demo_overlap_wipe")
         .expect_text("demo_overwrite_wipe")
         .expect_text("demo_sbox_lookup")
+        .expect_text("held")
+        .expect_text("caught")
+        .expect_text("1 held, 4 caught")
+        .expect_no_text("RULE FAILURE (exit 1)")
+        .expect_no_text("--- full --explain-wipe report ---");
+
+    // `toolmark demo --explain-wipe` prints the full wipe maps and detailed findings.
+    gate(&["demo", "--explain-wipe"])
+        .expect_exit(0)
         .expect_text("████████████████████████████████")
         .expect_text("????????████████████████████████")
         .expect_text("missing: [0, 8)")

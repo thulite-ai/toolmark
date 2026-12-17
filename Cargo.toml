@@ -7,9 +7,10 @@ exclude = ["fixtures", "examples/subtle-demo"]
 
 [package]
 name = "toolmark"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
+default-run = "toolmark"
 license = "Apache-2.0 OR MIT"
 authors = ["Thulite Technologies"]
 repository = "https://github.com/thulite-ai/toolmark"

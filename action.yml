@@ -1,14 +1,14 @@
 name: toolmark
-description: Zero-dependency constant-time, fixed-address, timing-profile, and byte-counted wipe verification gate
+description: Zero-dependency constant-time, fixed-address, timing-profile, symbol-closure, and byte-counted wipe verification gate
 inputs:
   mode:
     description: Inspection mode (`linked` or `asm`)
     required: false
     default: linked
   policy:
-    description: Path to the toolmark.toml policy file
+    description: Path to the toolmark.toml policy file (default `toolmark.toml`; optional when `forbid-symbol` or `require-symbol` is set)
     required: false
-    default: toolmark.toml
+    default: ""
   artifact:
     description: Artifact path (`linked`) or space-separated assembly paths (`asm`)
     required: true
@@ -24,8 +24,20 @@ inputs:
     description: Optional path to also write the rendered report
     required: false
     default: ""
+  html-file:
+    description: Optional path to write an interactive offline Vein HTML report (`--html`)
+    required: false
+    default: ""
   evidence-file:
     description: Optional path to write a thulite-evidence-v1 JSON envelope
+    required: false
+    default: ""
+  forbid-symbol:
+    description: Optional newline-separated forbidden symbol patterns passed as `--forbid-symbol` (exact match or `*` glob)
+    required: false
+    default: ""
+  require-symbol:
+    description: Optional newline-separated required symbol patterns passed as `--require-symbol` (exact match or `*` glob)
     required: false
     default: ""
   explain-wipe:
@@ -50,34 +62,112 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Build toolmark (zero dependencies)
+    - name: Install toolmark (SHA256SUMS-verified release tarball or offline fallback build)
+      id: install
       shell: bash
-      run: cargo build --release --locked --offline --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml"
+      run: |
+        set -euo pipefail
+        target=""
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)   target="x86_64-unknown-linux-gnu" ;;
+          macOS-ARM64) target="aarch64-apple-darwin" ;;
+          macOS-X64)   target="x86_64-apple-darwin" ;;
+        esac
+
+        repo="${GITHUB_ACTION_REPOSITORY:-thulite-ai/toolmark}"
+        ref="${GITHUB_ACTION_REF:-}"
+        bin_path=""
+
+        if [ -n "${target}" ] && [[ "${ref}" == v* ]]; then
+          archive="toolmark-${ref}-${target}.tar.gz"
+          base_url="https://github.com/${repo}/releases/download/${ref}"
+          dl_dir="${RUNNER_TEMP}/toolmark-release-${ref}"
+          mkdir -p "${dl_dir}"
+          if curl -fsSL --retry 2 -o "${dl_dir}/SHA256SUMS" "${base_url}/SHA256SUMS" \
+            && curl -fsSL --retry 2 -o "${dl_dir}/${archive}" "${base_url}/${archive}"; then
+            expected=$(awk -v f="${archive}" '$2 == f || $2 == ("*" f) { print; exit }' "${dl_dir}/SHA256SUMS")
+            if [ -z "${expected}" ]; then
+              echo "::error title=toolmark checksum::SHA256SUMS has no entry for ${archive}"
+              exit 1
+            fi
+            if command -v sha256sum >/dev/null 2>&1; then
+              (cd "${dl_dir}" && printf '%s\n' "${expected}" | sha256sum -c -)
+            else
+              (cd "${dl_dir}" && printf '%s\n' "${expected}" | shasum -a 256 -c -)
+            fi
+            tar -xzf "${dl_dir}/${archive}" -C "${dl_dir}"
+            candidate="${dl_dir}/toolmark-${ref}-${target}/toolmark"
+            if [ -x "${candidate}" ]; then
+              bin_path="${candidate}"
+            fi
+          else
+            echo "Prebuilt release archive unavailable for ${ref}/${target}; falling back to offline build."
+          fi
+        fi
+
+        if [ -z "${bin_path}" ]; then
+          cargo build --release --locked --offline --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml" --bin toolmark
+          bin_path="${GITHUB_ACTION_PATH}/target/release/toolmark"
+        fi
+        echo "bin=${bin_path}" >> "${GITHUB_OUTPUT}"
+
     - name: Run toolmark
       id: run
       shell: bash
       env:
+        TM_BIN: ${{ steps.install.outputs.bin }}
         TM_MODE: ${{ inputs.mode }}
         TM_POLICY: ${{ inputs.policy }}
         TM_ARTIFACT: ${{ inputs.artifact }}
         TM_TARGET: ${{ inputs.target }}
         TM_FORMAT: ${{ inputs.format }}
         TM_REPORT: ${{ inputs.report-file }}
+        TM_HTML: ${{ inputs.html-file }}
         TM_EVIDENCE: ${{ inputs.evidence-file }}
+        TM_FORBID_SYMBOL: ${{ inputs.forbid-symbol }}
+        TM_REQUIRE_SYMBOL: ${{ inputs.require-symbol }}
         TM_EXPLAIN: ${{ inputs.explain-wipe }}
         TM_SOURCE_LINES: ${{ inputs.source-lines }}
         TM_PROVENANCE: ${{ inputs.compiler-provenance }}
       run: |
         set +e
-        args=("${TM_MODE}" --policy "${TM_POLICY}" --format "${TM_FORMAT}")
+        args=("${TM_MODE}" --format "${TM_FORMAT}")
+        if [ -n "${TM_POLICY}" ]; then
+          args+=(--policy "${TM_POLICY}")
+        fi
         if [ -n "${TM_TARGET}" ]; then
           args+=(--target "${TM_TARGET}")
         fi
         if [ -n "${TM_REPORT}" ]; then
           args+=(--report "${TM_REPORT}")
         fi
-        if [ -n "${TM_EVIDENCE}" ]; then
-          args+=(--evidence "${TM_EVIDENCE}")
+        if [ -n "${TM_HTML}" ]; then
+          args+=(--html "${TM_HTML}")
+        fi
+        ev_file="${TM_EVIDENCE}"
+        ev_temp=""
+        if [ -z "${ev_file}" ]; then
+          ev_temp="${RUNNER_TEMP}/toolmark-annotations-$$.json"
+          ev_file="${ev_temp}"
+        fi
+        args+=(--evidence "${ev_file}")
+        if [ -n "${TM_FORBID_SYMBOL}" ]; then
+          while IFS= read -r pat; do
+            pat="${pat#"${pat%%[![:space:]]*}"}"
+            pat="${pat%"${pat##*[![:space:]]}"}"
+            if [ -n "${pat}" ]; then
+              args+=(--forbid-symbol "${pat}")
+            fi
+          done <<< "${TM_FORBID_SYMBOL}"
+        fi
+        if [ -n "${TM_REQUIRE_SYMBOL}" ]; then
+          while IFS= read -r pat; do
+            pat="${pat#"${pat%%[![:space:]]*}"}"
+            pat="${pat%"${pat##*[![:space:]]}"}"
+            if [ -n "${pat}" ]; then
+              args+=(--require-symbol "${pat}")
+            fi
+          done <<< "${TM_REQUIRE_SYMBOL}"
         fi
         if [ "${TM_EXPLAIN}" = "true" ]; then
           args+=(--explain-wipe)
@@ -95,8 +185,50 @@ runs:
         else
           args+=(-- "${TM_ARTIFACT}")
         fi
-        "${GITHUB_ACTION_PATH}/target/release/toolmark" "${args[@]}"
+
+        "${TM_BIN}" "${args[@]}"
         code=$?
+
+        if [ -f "${ev_file}" ] && command -v python3 >/dev/null 2>&1; then
+          python3 - "${ev_file}" <<'PY'
+        import json, sys
+
+        def esc_prop(s):
+            return str(s).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+
+        def esc_data(s):
+            return str(s).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+        try:
+            with open(sys.argv[1], "r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except Exception:
+            sys.exit(0)
+
+        details = doc.get("details") or {}
+        for f in details.get("findings") or []:
+            props = []
+            if f.get("source_file"):
+                props.append(f"file={esc_prop(f['source_file'])}")
+                if f.get("source_line"):
+                    props.append(f"line={esc_prop(f['source_line'])}")
+            title = f"toolmark {f.get('rule', 'rule')} ({f.get('symbol', '')})"
+            props.append(f"title={esc_prop(title)}")
+            msg = f"{f.get('instruction', '')} at {f.get('at', '')}: {f.get('detail', '')}"
+            print(f"::error {','.join(props)}::{esc_data(msg)}")
+
+        for err in details.get("inspection_errors") or []:
+            print(f"::error title=toolmark inspection error::{esc_data(err)}")
+        if details.get("error"):
+            print(f"::error title=toolmark inspection error::{esc_data(details['error'])}")
+        for warn in details.get("warnings") or []:
+            print(f"::warning title=toolmark::{esc_data(warn)}")
+        PY
+        fi
+        if [ -n "${ev_temp}" ]; then
+          rm -f "${ev_temp}"
+        fi
+
         echo "exit-code=${code}" >> "${GITHUB_OUTPUT}"
         case "${code}" in
           0) echo "verdict=pass" >> "${GITHUB_OUTPUT}" ;;

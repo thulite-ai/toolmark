@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Artifact-wide symbol-closure verification via `forbid_symbols` and
+  `require_symbols` in `toolmark.toml` (top-level or `[artifact]` table) and
+  repeatable CLI flags `--forbid-symbol <pattern>` and `--require-symbol <pattern>`
+  (exact match or `*` glob). Built-in zero-dependency binary symbol reader covers
+  both defined and undefined/imported symbols across ELF (`.symtab` and `.dynsym`),
+  Mach-O (`LC_SYMTAB`), PE (export, import, and COFF tables), static archives,
+  WebAssembly (import, export, and custom `name` sections), and assembly files.
+- Transitive call-closure verification via `follow_calls = true` and
+  `allow_callees = [...]` on `[[symbol]]` entries, applying constant-time rules
+  across direct calls and tail calls with cycle protection, a bounded call depth
+  of 16, and fail-closed reporting on unchecked external or indirect targets.
+- `default-run = "toolmark"` in `Cargo.toml` so `cargo run -- demo` works
+  without passing `--bin toolmark`.
+- TTY-only subtle ANSI coloring for text verdicts, warnings, and wipe-coverage
+  maps, respecting `NO_COLOR`, `TERM=dumb`, non-TTY streams, and `--report` files.
+- `compare --all` flag to show zero-delta symbols alongside nonzero deltas.
+- `action.yml` downloads `SHA256SUMS`-verified prebuilt release archives for
+  tagged action refs (falling back to an offline build from `$GITHUB_ACTION_PATH`),
+  emits GitHub Actions `::error` and `::warning` annotations, and exposes
+  `forbid-symbol`, `require-symbol`, and `html-file` inputs.
+
+### Changed
+
+- `toolmark demo` prints a concise 5-row summary table (`held` / `caught`,
+  exiting `0`) by default; the full byte-coverage dump moves to
+  `toolmark demo --explain-wipe`.
+- `toolmark compare` suppresses unchanged `N -> N (0)` instruction deltas by
+  default and shows an `(N unchanged)` count.
+- `--source-lines` emits an explicit diagnostic warning when no DWARF line info
+  is present in the binary (`set [profile.release] debug = "line-tables-only"`).
+- `--help` includes `check` under `USAGE` and documents `--forbid-symbol`,
+  `--require-symbol`, and `--all`.
+- Single-file offline `--html` reports are redesigned in Thulite's Vein OLED
+  black + static SVG starfield aesthetic with a prominent verdict banner,
+  failing-first symbol ordering, collapsed passing symbols, highlighted offending
+  instruction rows and failing CFG blocks, meaningful CFG block labels, unclipped
+  SVG viewBoxes, hidden empty `Source` and `Profile` columns, and symbol-closure
+  sections.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

@@ -333,7 +333,7 @@ pub fn takes_code_target(arch: Arch, mnemonic: &str) -> bool {
 }
 
 /// Whether `insn` transfers control to another function and comes back.
-fn is_call(arch: Arch, insn: &Insn) -> bool {
+pub(crate) fn is_call(arch: Arch, insn: &Insn) -> bool {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => mnemonic.starts_with("call"),
@@ -347,7 +347,7 @@ fn is_call(arch: Arch, insn: &Insn) -> bool {
 
 /// Whether `insn` is an unconditional jump (which is a tail call when it
 /// leaves the body).
-fn is_jump(arch: Arch, insn: &Insn) -> bool {
+pub(crate) fn is_jump(arch: Arch, insn: &Insn) -> bool {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => mnemonic.starts_with("jmp"),

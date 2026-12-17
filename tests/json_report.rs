@@ -507,6 +507,8 @@ fn linked_json_names_the_disassembler_under_observed() {
                 wipe_coverage: None,
             }],
         }],
+        artifact_checks: Vec::new(),
+        warnings: Vec::new(),
         not_checked: vec!["gone: not present in linked artifact, not checked (inlined or removed; allow_inlined = true, policy line 6)".to_owned()],
         out_of_scope: vec!["`later` (policy line 9, mode = \"asm\")".to_owned()],
         failures: vec![Finding {
