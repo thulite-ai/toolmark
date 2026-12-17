@@ -63,6 +63,10 @@ cargo install --path .            # installs toolmark and cargo-toolmark
 rustup component add llvm-tools   # llvm-objdump, for linked mode only
 ```
 
+**Prebuilt binaries** for Linux (x86-64) and macOS (arm64, x86-64) ship with each tagged release.
+Run `cargo binstall toolmark`, or download the archive and `SHA256SUMS` from the
+release page and check it with `sha256sum -c SHA256SUMS --ignore-missing`.
+
 Write `toolmark.toml`:
 
 ```toml
