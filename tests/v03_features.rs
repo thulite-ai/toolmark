@@ -25,7 +25,6 @@ mod support;
 use std::fmt::Write as _;
 use std::fs;
 use support::{gate, gate_with, scratch, write};
-use toolmark::json;
 
 const X86: &str = "x86_64-unknown-linux-gnu";
 
@@ -524,7 +523,7 @@ fn live_elf_symbol_closure_follow_calls_and_source_lines_warning() {
             .stderr
             .contains("--source-lines: no DWARF line info found")
     );
-    let parsed = json::parse(&no_dwarf_json.stdout).unwrap();
+    let parsed = toolmark::json::parse(&no_dwarf_json.stdout).unwrap();
     assert_eq!(parsed.get("warnings").unwrap().as_array().unwrap().len(), 1);
 
     // HTML hides empty Source and unchecked Profile columns when neither was present!
