@@ -126,22 +126,15 @@ code { font-family: var(--font-mono); }
   border-radius: 12px;
   background: var(--obsidian);
   border: 1px solid var(--hornblende);
-  border-left: 4px solid var(--hornblende-2);
 }
 .verdict-banner.good {
   border-color: rgba(111, 209, 156, 0.30);
-  border-left-color: var(--pass);
-  background: linear-gradient(90deg, rgba(111, 209, 156, 0.08), var(--obsidian) 42%);
 }
 .verdict-banner.bad {
   border-color: rgba(239, 116, 103, 0.34);
-  border-left-color: var(--fail);
-  background: linear-gradient(90deg, rgba(239, 116, 103, 0.10), var(--obsidian) 42%);
 }
 .verdict-banner.warn {
   border-color: rgba(226, 189, 109, 0.34);
-  border-left-color: var(--warn);
-  background: linear-gradient(90deg, rgba(226, 189, 109, 0.09), var(--obsidian) 42%);
 }
 .verdict-head {
   display: flex;
