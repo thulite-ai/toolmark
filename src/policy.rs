@@ -1154,7 +1154,7 @@ forbid_division = true
             b"version = 1\n[artifact]\nforbid_symbols = ['memcmp', '*aes*']\nrequire_symbols = ['main']\n",
         )
         .unwrap();
-        assert!(art.symbols.is_empty());
+        assert_eq!(art.symbols.len(), 0);
         assert_eq!(art.forbid_symbols, ["memcmp", "*aes*"]);
         assert_eq!(art.require_symbols, ["main"]);
 

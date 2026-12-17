@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+
+- Satisfy Rust 1.100 `clippy::assert_is_empty` under `-D warnings` in `src/policy.rs` unit tests.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
