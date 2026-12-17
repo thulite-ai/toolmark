@@ -157,7 +157,7 @@ fn unreadable_and_malformed_inputs_exit_two() {
         "--policy",
         &good,
         "--target",
-        "riscv64gc-unknown-linux-gnu",
+        "riscv32gc-unknown-linux-gnu",
         &clean,
     ])
     .expect_exit(2)

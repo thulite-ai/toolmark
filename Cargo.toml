@@ -17,7 +17,7 @@ description = "Check named functions in compiler-emitted assembly and in the fin
 readme = "README.md"
 keywords = ["constant-time", "cryptography", "lto", "disassembly", "ci"]
 categories = ["command-line-utilities", "cryptography", "development-tools"]
-exclude = ["/fixtures", "/examples", "/tests", "/scripts", "/.github"]
+exclude = ["/fixtures", "/examples", "/scripts", "/.github"]
 
 [[bin]]
 name = "toolmark"

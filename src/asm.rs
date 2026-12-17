@@ -14,14 +14,96 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Arch, Body, Format, Insn};
 
-const X86_PREFIXES: &[&str] = &[
-    "rep", "repe", "repz", "repne", "repnz", "lock", "notrack", "data16", "bnd",
-];
+/// GNU as and LLVM spell encoding overrides as separate tokens. Keep the
+/// entire chain for diagnostics and repeat semantics in both readers.
+pub(crate) fn x86_prefix(word: &str) -> bool {
+    matches!(
+        word,
+        "rep"
+            | "repe"
+            | "repz"
+            | "repne"
+            | "repnz"
+            | "lock"
+            | "notrack"
+            | "bnd"
+            | "xacquire"
+            | "xrelease"
+            | "data16"
+            | "data32"
+            | "addr16"
+            | "addr32"
+            | "cs"
+            | "ds"
+            | "es"
+            | "fs"
+            | "gs"
+            | "ss"
+            | "rex"
+            | "rex64"
+            | "{rex}"
+            | "{rex2}"
+            | "{vex}"
+            | "{vex2}"
+            | "{vex3}"
+            | "{evex}"
+            | "{disp8}"
+            | "{disp32}"
+            | "{load}"
+            | "{store}"
+    ) || word.strip_prefix("rex.").is_some_and(|flags| {
+        !flags.is_empty()
+            && flags
+                .bytes()
+                .all(|c| matches!(c, b'w' | b'r' | b'x' | b'b'))
+    })
+}
+
+pub(crate) fn mnemonic_and_rest(arch: Arch, code: &str) -> (String, &str) {
+    let mut rest = code.trim();
+    let mut words = Vec::new();
+    while !rest.is_empty() {
+        let (token, tail) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        rest = tail.trim_start();
+        let word = token.to_ascii_lowercase();
+        let prefix = arch == Arch::X86_64 && x86_prefix(&word);
+        words.push(word);
+        if !prefix {
+            break;
+        }
+    }
+    (words.join(" "), rest)
+}
+
+// A bare word followed by another opcode/operand is not an AT&T operand.
+// In particular, never interpret an unknown encoding override as the opcode.
+pub(crate) fn ambiguous_x86(mnemonic: &str, operands: &str) -> bool {
+    let op = crate::rules::base_mnemonic(mnemonic);
+    if x86_prefix(op) || op.starts_with('{') {
+        return true;
+    }
+    let mut words = operands.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if !crate::rules::known_x86(op)
+        && (crate::rules::known_x86(first) || x86_prefix(first) || first.starts_with('{'))
+    {
+        return true;
+    }
+    if !first.starts_with(char::is_alphabetic) || first.contains([',', '(', '@', ':']) {
+        return false;
+    }
+    match words.next() {
+        Some(next) => !next.starts_with([',', '+', '-', '(', '{']),
+        None => false,
+    }
+}
 
 /// Directives that put raw bytes into the current section.
 const DATA_DIRECTIVES: &[&str] = &[
-    ".byte", ".short", ".word", ".long", ".quad", ".inst", ".int", ".hword", ".2byte", ".4byte",
-    ".8byte", ".ascii", ".asciz", ".string", ".zero", ".fill", ".space", ".skip",
+    ".insn", ".byte", ".short", ".word", ".long", ".quad", ".inst", ".int", ".hword", ".2byte",
+    ".4byte", ".8byte", ".ascii", ".asciz", ".string", ".zero", ".fill", ".space", ".skip",
 ];
 
 /// One function as read from an assembly file.
@@ -45,6 +127,7 @@ struct Open {
     /// The operand text of each instruction with its original letter case.
     raw_operands: Vec<String>,
     labels: BTreeMap<String, usize>,
+    numeric: BTreeMap<String, Vec<usize>>,
     barriers: usize,
     in_inline_asm: bool,
     problems: Vec<String>,
@@ -61,6 +144,7 @@ impl Open {
             insns: Vec::new(),
             raw_operands: Vec::new(),
             labels: BTreeMap::new(),
+            numeric: BTreeMap::new(),
             barriers: 0,
             in_inline_asm: false,
             problems: Vec::new(),
@@ -80,7 +164,7 @@ fn strip_comment(arch: Arch, format: Format, line: &str) -> &str {
     let cut = |text: &'_ str, marker: &str| -> usize { text.find(marker).unwrap_or(text.len()) };
     let end = match (arch, format) {
         // `#` starts a comment in AT&T syntax; `$` marks an immediate.
-        (Arch::X86_64, _) => cut(line, "#"),
+        (Arch::X86_64 | Arch::Riscv64, _) => cut(line, "#"),
         // On AArch64 `#` marks an immediate.
         (Arch::Aarch64, Format::Elf) => cut(line, "//"),
         (Arch::Aarch64, Format::MachO) => cut(line, "//").min(cut(line, ";")),
@@ -161,7 +245,7 @@ fn split_statements(arch: Arch, code: &str) -> Vec<String> {
             && !piece.is_empty()
             && piece
                 .split_whitespace()
-                .all(|word| X86_PREFIXES.contains(&word.to_ascii_lowercase().as_str()));
+                .all(|word| x86_prefix(&word.to_ascii_lowercase()));
         if is_prefix_only {
             if !pending_prefix.is_empty() {
                 pending_prefix.push(' ');
@@ -182,23 +266,9 @@ fn split_statements(arch: Arch, code: &str) -> Vec<String> {
 }
 
 fn parse_instruction(arch: Arch, at: String, code: &str) -> Option<(Insn, String)> {
-    let mut rest = code.trim();
-    let mut mnemonic = String::new();
-    loop {
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let word = rest.get(..end)?.to_ascii_lowercase();
-        if word.is_empty() {
-            return None;
-        }
-        rest = rest.get(end..)?.trim_start();
-        let is_prefix = arch == Arch::X86_64 && X86_PREFIXES.contains(&word.as_str());
-        if !mnemonic.is_empty() {
-            mnemonic.push(' ');
-        }
-        mnemonic.push_str(&word);
-        if !is_prefix || rest.is_empty() {
-            break;
-        }
+    let (mnemonic, rest) = mnemonic_and_rest(arch, code);
+    if mnemonic.is_empty() {
+        return None;
     }
     let raw = rest.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown = if raw.is_empty() {
@@ -253,20 +323,33 @@ fn close(arch: Arch, file: &str, open: Open, out: &mut Vec<AsmFunction>) {
         mut insns,
         raw_operands,
         labels,
+        numeric,
         barriers,
         problems,
         ..
     } = open;
-    for (insn, raw) in insns.iter_mut().zip(&raw_operands) {
+    for (i, (insn, raw)) in insns.iter_mut().zip(&raw_operands).enumerate() {
         insn.slot_symbol = slot_symbol(raw);
         if !crate::rules::takes_code_target(arch, &insn.mnemonic) || raw.starts_with('*') {
             continue;
         }
         let target = match arch {
             Arch::X86_64 => raw.as_str(),
-            Arch::Aarch64 => raw.rsplit(',').next().unwrap_or(raw).trim(),
+            Arch::Aarch64 | Arch::Riscv64 => raw.rsplit(',').next().unwrap_or(raw).trim(),
         };
-        if let Some(index) = labels.get(target) {
+        let numbered = target
+            .strip_suffix(['b', 'f'])
+            .and_then(|n| numeric.get(n))
+            .and_then(|positions| {
+                let after = positions.partition_point(|&pos| pos <= i);
+                let idx = if target.ends_with('b') {
+                    after.checked_sub(1)?
+                } else {
+                    after
+                };
+                positions.get(idx)
+            });
+        if let Some(index) = labels.get(target).or(numbered) {
             insn.target_local = Some(*index);
         } else if !target.is_empty() {
             insn.target_symbol = Some(target.to_owned());
@@ -274,6 +357,7 @@ fn close(arch: Arch, file: &str, open: Open, out: &mut Vec<AsmFunction>) {
     }
     let join_points: BTreeSet<usize> = labels
         .values()
+        .chain(numeric.values().flatten())
         .copied()
         .filter(|index| *index < insns.len())
         .collect();
@@ -298,7 +382,7 @@ fn close(arch: Arch, file: &str, open: Open, out: &mut Vec<AsmFunction>) {
 fn parse_asm_quoted(text: &str) -> Option<(String, &str)> {
     let rest = text.trim_start().strip_prefix('"')?;
     let mut out = String::new();
-    let mut chars = rest.char_indices();
+    let mut chars = rest.char_indices().peekable();
     while let Some((idx, ch)) = chars.next() {
         match ch {
             '"' => return Some((out, rest.get(idx.saturating_add(1)..).unwrap_or(""))),
@@ -307,6 +391,26 @@ fn parse_asm_quoted(text: &str) -> Option<(String, &str)> {
                 Some((_, '\\')) => out.push('\\'),
                 Some((_, 'n')) => out.push('\n'),
                 Some((_, 't')) => out.push('\t'),
+                Some((_, 'r')) => out.push('\r'),
+                Some((_, 'x')) => {
+                    let mut code = chars.next()?.1.to_digit(16)?;
+                    if let Some(d) = chars.peek().and_then(|(_, c)| c.to_digit(16)) {
+                        chars.next();
+                        code = code * 16 + d;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
+                Some((_, first @ '0'..='7')) => {
+                    let mut code = first.to_digit(8)?;
+                    for _ in 0..2 {
+                        let Some(d) = chars.peek().and_then(|(_, c)| c.to_digit(8)) else {
+                            break;
+                        };
+                        chars.next();
+                        code = code * 8 + d;
+                    }
+                    out.push(char::from_u32(code)?);
+                }
                 Some((_, other)) => out.push(other),
                 None => return None,
             },
@@ -394,7 +498,11 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
             }
             continue;
         }
-        let code = strip_comment(arch, format, trimmed).trim();
+        let code = if trimmed.starts_with(".file") {
+            trimmed
+        } else {
+            strip_comment(arch, format, trimmed).trim()
+        };
         if code.is_empty() {
             continue;
         }
@@ -457,9 +565,16 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
             let mut statement = code;
             if let Some((label, rest)) = split_label(code) {
                 statement = rest.trim();
-                let local = is_local_label(format, label);
+                let numbered = label.bytes().all(|b| b.is_ascii_digit());
+                let local = numbered || is_local_label(format, label);
                 match current.as_mut() {
                     Some(open) if open.symbol == label => {}
+                    Some(open) if numbered => {
+                        open.numeric
+                            .entry(label.to_owned())
+                            .or_default()
+                            .push(open.insns.len());
+                    }
                     Some(open) if local => {
                         open.labels.insert(label.to_owned(), open.insns.len());
                     }
@@ -509,6 +624,11 @@ pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunct
             if let Some((mut insn, raw)) =
                 parse_instruction(arch, format!("{file}:{line_no}"), statement)
             {
+                if arch == Arch::X86_64 && ambiguous_x86(&insn.mnemonic, &insn.operands) {
+                    open.problems.push(format!(
+                        "{file}:{line_no}: unrecognized or incomplete x86 prefix in `{statement}`"
+                    ));
+                }
                 if let Some((src_file, src_line)) = &current_loc {
                     insn.source_file = Some(src_file.clone());
                     insn.source_line = Some(*src_line);
@@ -656,6 +776,17 @@ _table:\n\
             functions[1].body.insns[1].slot_symbol.as_deref(),
             Some("_memset")
         );
+    }
+
+    #[test]
+    fn rv64_resolves_reused_numeric_and_named_labels() {
+        let text = "mix:\n1: c.add a0,a1\nc.bnez a0,1b\nbeq a0,a2,1f\nj .Lexit\n1: c.sub a0,a3\n.Lexit: jr ra\n";
+        let functions = parse(Arch::Riscv64, Format::Elf, "mix.s", text);
+        assert_eq!(functions.len(), 1);
+        let code = &functions[0].body.insns;
+        assert_eq!(code[1].target_local, Some(0));
+        assert_eq!(code[2].target_local, Some(4));
+        assert_eq!(code[3].target_local, Some(5));
     }
 
     #[test]

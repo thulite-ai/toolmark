@@ -14,6 +14,8 @@ pub enum Arch {
     X86_64,
     /// 64-bit Arm.
     Aarch64,
+    /// Little-endian 64-bit RISC-V.
+    Riscv64,
 }
 
 impl Arch {
@@ -23,6 +25,7 @@ impl Arch {
         match self {
             Self::X86_64 => "x86_64",
             Self::Aarch64 => "aarch64",
+            Self::Riscv64 => "riscv64",
         }
     }
 
@@ -33,6 +36,7 @@ impl Arch {
         match arch {
             "x86_64" | "x86_64h" => Some(Self::X86_64),
             "aarch64" | "arm64" | "arm64e" => Some(Self::Aarch64),
+            "riscv64" | "riscv64gc" | "riscv64imac" => Some(Self::Riscv64),
             _ => None,
         }
     }
@@ -43,6 +47,7 @@ impl Arch {
         match name {
             "x86_64" => Some(Self::X86_64),
             "aarch64" => Some(Self::Aarch64),
+            "riscv64" => Some(Self::Riscv64),
             _ => None,
         }
     }

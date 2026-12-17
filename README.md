@@ -96,7 +96,7 @@ cargo build --release
 toolmark linked --explain-wipe --source-lines --format sarif --evidence evidence.json target/release/myapp
 
 # Diff two JSON reports across a compiler or LLVM upgrade:
-toolmark compare baseline.json candidate.json
+toolmark compare --evidence diff.json baseline.json candidate.json
 ```
 
 `cargo toolmark ...` invokes the exact same CLI. The crate has **zero**
@@ -116,10 +116,68 @@ Every report states its exact `input_kind` (`executable`, `shared_library`,
 `static_archive`, `relocatable_object`, `assembly`, or `replayed_listing`) so
 `linked` mode never over-claims post-LTO executable coverage on a `.o` or `.a`.
 `--format sarif` emits SARIF 2.1.0 with `executionSuccessful = false` on exit 2
-so inspection gaps never masquerade as 0 alerts. `--evidence <file>` emits a
-`thulite-evidence-v1` envelope with explicit machine-readable `claims` and
-`non_claims` (including that `timing_profile` checks allowlist membership only
-and does not prove `PSTATE.DIT` / `IA32_UARCH_MISC_CTL.DOITM` runtime CPU bits).
+so inspection gaps never masquerade as 0 alerts.
+
+`--evidence <file>` writes a deterministic, unsigned `thulite-evidence-v1`
+receipt for checks (`asm`, its alias `check`, or `linked`) and `compare`.
+It binds the input bytes, policy and any report files by SHA-256. A comparison
+binds the two JSON reports. Check `complete` as well as `outcome`. A rule
+failure can coexist with incomplete coverage. Exit 2 yields `unknown` and
+`complete: false`. The embedded demo uses `info` and exit 0, with the
+intentionally failing checks in `details`.
+
+Wipe floors fail if a reachable path runs off the body, reaches an undecoded
+end label or uses an unsupported system exit such as `syscall`, `sysretq` or
+`iretq`. Traps such as `ud2` and `brk` end the path without a return. A body
+still needs a reachable return or tail call. The analysis assumes calls,
+including panic calls, can return. It makes no claim about cleanup on panic,
+trap termination or unwinding.
+
+## Explore a report offline
+
+```sh
+toolmark demo --html demo.html
+toolmark asm --policy tests/captures/riscv64/toolmark.toml \
+  --target riscv64gc-unknown-linux-gnu --html mix.html tests/captures/riscv64/scalar.s
+```
+
+Open the resulting file locally. Select a basic block or opcode to jump to
+its instructions. A `file:line` link highlights instructions sharing that
+source location. Select a byte to inspect its signed offset and status.
+Large ranges have 64-byte pages and a direct offset field. All styles,
+scripts and SVG graphs are embedded. The report never fetches source files.
+
+## Hardware timing profiles
+
+`intel-doit` rejects indirect calls and jumps, memory bit tests and variable
+repeat counts. A repeated store needs a proven constant count. Neither
+`intel-doit` nor `arm-dit` verifies runtime enablement of
+`IA32_UARCH_MISC_CTL.DOITM` or `PSTATE.DIT`.
+
+For RV64, pair the profile with address and branch checks.
+
+```toml
+version = 1
+[[symbol]]
+name = "mix"
+arch = "riscv64"
+timing_profile = "riscv-zkt"
+fixed_addresses = true
+no_branches = true        # also spelled forbid_branches
+forbid_division = true
+```
+
+`riscv-zkt-v2` follows the RV64 column of the
+[ratified Scalar Crypto Zkt listings](https://docs.riscv.org/reference/isa/v20240411/unpriv/scalar-crypto.html#_zkt_listings).
+It covers the listed integer ALU, shift, upper-immediate, multiply and
+compressed operations plus Zbkb, Zbkc, Zbkx, Zkne, Zknd, Zknh, Zksed and
+Zksh. **Loads, stores and all control flow fall outside the normative Zkt
+data-independent execution latency (DIEL) guarantee.** The checker counts
+integer loads, stores and canonical returns separately as permitted glue.
+It rejects division, remainder, conditional branches, jumps and calls
+(including `jal` and non-return `jalr`), and `fence`. Check linked code for
+alias expansion and relaxation. The profile cannot establish silicon support,
+HINT encodings, fixed addresses or cache behavior.
 
 ## Documentation & verification
 

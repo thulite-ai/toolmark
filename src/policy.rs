@@ -114,7 +114,7 @@ impl fmt::Display for WipeTarget {
 
 /// Hardware data-independent timing opcode allowlist profile.
 ///
-/// Checking against a profile verifies mnemonic allowlist membership only; it
+/// A profile checks opcode membership and selected operands. It
 /// does not prove that runtime CPU mode bits (`PSTATE.DIT`,
 /// `IA32_UARCH_MISC_CTL.DOITM`) are enabled on target hardware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,7 +156,7 @@ impl TimingProfile {
         match self {
             Self::ArmDit => Some(Arch::Aarch64),
             Self::IntelDoit => Some(Arch::X86_64),
-            Self::RiscvZkt => None,
+            Self::RiscvZkt => Some(Arch::Riscv64),
         }
     }
 }
@@ -510,6 +510,7 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
         all_matches: false,
         line: table.line,
     };
+    let mut branch_key = false;
     for entry in &table.entries {
         match entry.key.as_str() {
             "name" => name = Some(as_str(entry)?.to_owned()),
@@ -520,7 +521,9 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
                 let Some(arch) = Arch::from_name(text) else {
                     return bad(
                         entry.line,
-                        format!("unknown arch `{text}` (use \"x86_64\" or \"aarch64\")"),
+                        format!(
+                            "unknown arch `{text}` (use \"x86_64\", \"aarch64\" or \"riscv64\")"
+                        ),
                     );
                 };
                 rule.arch = Some(arch);
@@ -592,7 +595,16 @@ fn symbol_rule(table: &toml::Table) -> Result<SymbolRule, PolicyError> {
                     .map(|mnemonic| mnemonic.trim().to_ascii_lowercase())
                     .collect();
             }
-            "no_branches" => rule.no_branches = as_bool(entry)?,
+            "no_branches" | "forbid_branches" => {
+                if branch_key {
+                    return bad(
+                        entry.line,
+                        "duplicate branch policy (no_branches / forbid_branches)",
+                    );
+                }
+                branch_key = true;
+                rule.no_branches = as_bool(entry)?;
+            }
             "allow_loop_back_edges" => rule.allow_loop_back_edges = as_bool(entry)?,
             "require_wipe" => rule.require_wipe = as_bool(entry)?,
             "min_wipe_ops" => min_wipe_ops = Some((as_count(entry)?, entry.line)),
@@ -813,7 +825,7 @@ forbid_division = true
                 "empty name",
             ),
             (
-                entry("name = 'a'\nno_branches = true\narch = 'riscv64'"),
+                entry("name = 'a'\nno_branches = true\narch = 'riscv32'"),
                 "unknown arch",
             ),
             (

@@ -28,14 +28,14 @@ exit `2`.
 | `name` | string | Select one function by raw name, demangled Rust path (legacy or v0), or un-genericized path. Choose one of `name`, `prefix`, or `drop_impls`. |
 | `prefix` | string | Select every function whose demangled name starts with this prefix (`""` selects all functions). |
 | `drop_impls` | string | Select every `<path::Type as core::ops::drop::Drop>::drop` under this crate/module path (excludes `drop_in_place` glue). |
-| `no_float_div` | bool | Reject floating-point division instructions (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv*`/`fidiv*`; AArch64 `fdiv`/`fdivr`). |
-| `forbid_division` | bool | Includes `no_float_div` plus integer division (`div`/`idiv`, `udiv`/`sdiv`) and compiler-rt/libgcc division helper calls (`__udivti3`, `__aeabi_uidiv`, etc.). |
+| `no_float_div` | bool | Reject floating-point division instructions (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv*`/`fidiv*`; AArch64 `fdiv`/`fdivr`, RV64 `fdiv.*`). |
+| `forbid_division` | bool | Includes `no_float_div` plus integer division (`div`/`idiv`, `udiv`/`sdiv`, RV64 `div*` and `rem*`) and compiler-rt/libgcc division helper calls (`__udivti3`, `__aeabi_uidiv`, etc.). |
 | `forbid_mnemonics` | string array | Reject any listed mnemonic (for example `["divsd", "fdiv"]`). |
-| `no_branches` | bool | Reject conditional branches, indirect jumps (`jmp *%reg`, jump tables, non-GOT `jmp *slot(%rip)`, `br`), indirect calls (`call *%reg`, `blr`), and conditional string repeats (`repe`/`repne`). Verified linker GOT slots pass. Also enforces `forbid_vt_compare` (`memcmp`, `bcmp`, `__memcmpeq`, `wmemcmp`, `strcmp`, `strncmp`, and libc `__memcmp_*`/`__strcmp_*`/`__strncmp_*` variants). |
+| `no_branches` or `forbid_branches` | bool | Reject conditional branches, indirect jumps (`jmp *%reg`, jump tables, non-GOT `jmp *slot(%rip)`, `br`), indirect calls (`call *%reg`, `blr`), and conditional string repeats (`repe`/`repne`). Verified linker GOT slots pass. Also enforces `forbid_vt_compare` (`memcmp`, `bcmp`, `__memcmpeq`, `wmemcmp`, `strcmp`, `strncmp`, and libc `__memcmp_*`/`__strcmp_*`/`__strncmp_*` variants). |
 | `allow_loop_back_edges` | bool | With `no_branches`: accept conditional branches jumping backward inside the same body and list them. |
 | `slice_ct_eq` | bool | Structural check for a scalar byte-slice equality loop with public length guards. Mutually exclusive with `no_branches`. Includes `forbid_vt_compare`. |
 | `fixed_addresses` | bool | Require every reachable memory load and store to resolve on the converged fixed-point state to a tracked entry-argument pointer + constant offset, the tracked stack pointer + constant offset, or a fixed PC/RIP-relative/static symbol address. Rejects register-indexed lookups (S-box/table indexing), `xlat`, gather/scatter, pointers loaded from memory, loop-stepped pointers, and unsettled analyses (exit `1`). |
-| `timing_profile` | `"arm-dit"`, `"intel-doit"`, or `"riscv-zkt"` | Require every instruction mnemonic in the symbol to appear in an explicit, versioned, SHA-256-digested hardware data-independent timing allowlist. Architecture mismatch exits `2`. Always emits an explicit non-claim that allowlist membership does not prove runtime CPU mode bits (`PSTATE.DIT` / `IA32_UARCH_MISC_CTL.DOITM`) are enabled. |
+| `timing_profile` | `"arm-dit"`, `"intel-doit"`, or `"riscv-zkt"` | Apply a versioned, SHA-256-digested opcode list with selected operand checks and the glue described below. Architecture mismatch exits `2`. Always emits an explicit non-claim that allowlist membership does not prove runtime CPU mode bits (`PSTATE.DIT` / `IA32_UARCH_MISC_CTL.DOITM`) are enabled. |
 | `require_wipe` | bool | Require reachable zeroing stores or verified wipe calls in the body. |
 | `min_wipe_ops` | integer ≥ 1 | With `require_wipe`: minimum combined count of zeroing stores and wipe calls (default `1`). |
 | `wipe_calls` | string array | With `require_wipe`: count calls to these helpers only after their own `require_wipe` entry passes in the same run (mutual cycles cannot bootstrap). |
@@ -49,12 +49,13 @@ exit `2`.
 | `allow_inlined` | bool | Allow the symbol to be absent from the input (reported under `not checked` instead of exit `2`). |
 | `all_matches` | bool | With `name`: check every function the name matches instead of failing as ambiguous. |
 | `mode` | `"asm"` or `"linked"` | Scope this entry to one mode. |
-| `arch` | `"x86_64"` or `"aarch64"` | Scope this entry to one architecture. |
+| `arch` | `"x86_64"`, `"aarch64"` or `"riscv64"` | Scope this entry to one architecture. |
 
 ## CLI subcommands & output formats
 
 - **`toolmark asm --policy <file> --target <triple> [--explain-wipe] <file.s>...`**
-  Reads compiler-emitted AT&T x86-64 or AArch64 assembly. Automatically parses
+  Also spelled `toolmark check`. Reads compiler-emitted AT&T x86-64, AArch64
+  or RV64 assembly. Automatically parses
   `.file` and `.loc` directives (DWARF 4 & 5) when present to attach
   `source_file` and `source_line` to rule failures.
 - **`toolmark linked --policy <file> [--target <triple>] [--objdump <path>] [--explain-wipe] [--source-lines] <artifact>`**
@@ -62,7 +63,7 @@ exit `2`.
   `--source-lines` invokes `llvm-objdump -d -r -z --line-numbers` to attach
   debug source `file:line` locations without relaxing strict byte-coverage
   contiguity checks.
-- **`toolmark compare [--format text|json] [--report <file>] <old-report.json> <new-report.json>`**
+- **`toolmark compare [--format text|json] [--report <file>] [--evidence <file>] <old-report.json> <new-report.json>`**
   Diffs two schema 1 JSON reports across a compiler/LLVM upgrade, reporting
   newly failing rules, wipe-byte regressions, newly inlined/omitted symbols,
   fixed rules, and per-symbol instruction-count deltas. Exits `0` on no
@@ -79,17 +80,56 @@ exit `2`.
 - **`--format sarif`**: SARIF 2.1.0 with `runs[0].invocations[0].executionSuccessful = false`
   and error-level `toolExecutionNotifications` whenever any inspection error
   occurs (exit `2`), so incomplete runs never look like 0 alerts.
-- **`--evidence <file>`**: Writes a `thulite-evidence-v1` JSON envelope with
-  `schema`, `tool`, `version`, `claim`, `outcome` (`pass` | `fail` |
-  `inconclusive`), `complete` (`bool`), `exit_code`, `subject`, `policy`,
-  `findings`, `claims`, and explicit machine-readable `non_claims`.
+- **`--html <file>`** writes an offline report for `asm`, `check`, `linked` or
+  `demo`. Each graph uses the same intraprocedural exits and branch targets as
+  the wipe analysis. Calls may return. Links refer only to local instruction
+  rows. Source annotations require debug locations. The heatmap uses the
+  weakest exit for a byte floor or the intersection across exits for exact
+  ranges. A byte floor counts distinct bytes and does not require a particular
+  interval. Unproven bytes can exist even when a floor passes.
+- **`--evidence <file>`** emits exactly eleven fields in `thulite-evidence-v1`.
+  They are `schema`, `tool`, `tool_version`, `command`, `outcome`, `complete`,
+  `exit_code`, `subjects`, `claims`, `non_claims` and `details`. A check places
+  its schema 1 report in `details`. A comparison places its diff there.
+  Subjects sort by `role`, `name` and lowercase `sha256`. Roles include
+  `assembly`, `binary`, `policy`, `baseline_report`, `candidate_report`,
+  `report` and `html`. The receipt itself is unsigned. Require
+  `outcome = "pass"` and `complete = true` for a clean gate. Other outcomes
+  are `fail`, `unknown` and `info` (demo). A failed comparison describes
+  regressions between reports and does not authenticate either input.
+
+## Instruction scope
+
+Both readers keep GNU x86 prefix chains for diagnostics and classify the base
+opcode. Unknown leading tokens before instructions cause inspection errors.
+`fixed_addresses` rejects unmodeled opcodes, indirect jumps and calls,
+register-indexed memory bit tests, untracked string pointers, implicit or
+extended state accesses, and unresolved cache or maintenance operands.
+`intel-doit` rejects memory bit tests even with an immediate index, all
+indirect jumps and calls, and variable-count string repeats. The accepted
+`rep stos*` forms need a straight-line immediate count. `rep movs*` is outside
+the Intel opcode list.
+
+The RV64 reader accepts little-endian ELF and GNU assembly, ABI and numbered
+register names, local labels and 16/32-bit LLVM disassembly. The
+[Scalar Crypto 1.0.1 Zkt tables](https://docs.riscv.org/reference/isa/v20240411/unpriv/scalar-crypto.html#_zkt_listings)
+supply the RV64 normative list for `riscv-zkt-v2`. Its digest covers the version
+and listed mnemonics. ALU aliases are identified separately. Integer loads
+and stores (including compressed forms) and canonical returns (`ret`, `jr ra`,
+`c.jr ra` or `jalr zero,0(ra)`) are allowed as glue. Memory and control flow
+have no normative Zkt DIEL guarantee. Use `fixed_addresses` and `no_branches`
+(`forbid_branches`) alongside this profile. Other control transfers, fences,
+division and remainder fail the profile. RV64 byte tracking supports
+base-plus-immediate integer accesses and simple pointer copies and offsets.
+The operation floor counts direct zero-register stores. RV64 `slice_ct_eq`
+and `min_memset_bytes` are unsupported and cause exit 2.
 
 ## Data-flow model & explicit limitations
 
 The forward data-flow pass (`min_wipe_bytes`, `required_zero_ranges`,
 `fixed_addresses`) operates intraprocedurally on one symbol body:
 
-- **Pointers tracked:** entry argument registers (`%rdi`..`%r9`, `x0`..`x5`),
+- **Pointers tracked:** entry argument registers (`%rdi`..`%r9`, `x0`..`x5`, `a0`..`a5`),
   entry stack pointer (`%rsp`, `sp`) across constant shifts, `push`/`pop`,
   `leave`, and power-of-two frame alignment, plus fixed PC/RIP-relative and
   static/GOT addresses (`disp(%rip)`, `adrp`+`:lo12:`/`@PAGEOFF`, `%fs:const`).
@@ -103,7 +143,10 @@ The forward data-flow pass (`min_wipe_bytes`, `required_zero_ranges`,
   register derivations at join points. A loop-stepped pointer is dropped at
   the loop back-edge and fails closed under both `min_wipe_bytes` and
   `fixed_addresses`. Traps (`ud2`, `brk`) do not return and are not measured as
-  returning exits.
+  returning exits. Panic calls are treated as potentially returning. Cleanup
+  on panic termination, traps and unwinding is outside the claim. Fallthrough
+  off the end, branches to an end label and system exits (`syscall`, `sysret*`,
+  `iret*`) provide no proven bytes, even if a different return is fully wiped.
 - **Not modelled (explicit non-claims):** memory contents (spilled/loaded
   pointers fail closed), x87/MMX/SVE/masked AVX-512 stores, `dc zva` block
   sizes, arguments past the sixth, asynchronous signal frames, CPU mode bits
@@ -121,6 +164,11 @@ on every inspection gap and combining structural rules, fixed-address memory
 checking, versioned hardware timing allowlists, and byte-interval wipe tracking.
 
 ## Fixtures, captures, and verification matrix
+
+- `tests/captures/riscv64/scalar.s` and the corresponding `llvm-objdump`
+  symbol table and disassembly (`-d -r -z -M no-aliases`) exercise RV64GC
+  with Zkne, Zknh and Zbkc in both modes. The `mix` function passes.
+  The `reduce` function contains a compressed branch, division and remainder.
 
 - **`fixtures/`**: fat-LTO x86-64 workspace (`clean`, `leaky-div`,
   `secret-branch`, `elided-wipe`, `inlined`) tested live in `tests/live_linked.rs`

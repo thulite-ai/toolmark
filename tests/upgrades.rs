@@ -633,7 +633,7 @@ fn sarif_sets_execution_successful_false_on_exit_two_and_evidence_envelope_has_r
         &[] as &[Json]
     );
 
-    // thulite-evidence-v1 envelope check (inconclusive).
+    // thulite-evidence-v1 envelope check (unknown).
     let ev = json::parse(&std::fs::read_to_string(&ev_path).unwrap()).unwrap();
     assert_eq!(
         ev.get("schema").and_then(Json::as_str),
@@ -641,18 +641,22 @@ fn sarif_sets_execution_successful_false_on_exit_two_and_evidence_envelope_has_r
     );
     assert_eq!(ev.get("tool").and_then(Json::as_str), Some("toolmark"));
     assert_eq!(
-        ev.get("version").and_then(Json::as_str),
+        ev.get("tool_version").and_then(Json::as_str),
         Some(env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(
-        ev.get("outcome").and_then(Json::as_str),
-        Some("inconclusive")
-    );
+    assert_eq!(ev.get("outcome").and_then(Json::as_str), Some("unknown"));
     assert_eq!(ev.get("complete").and_then(Json::as_bool), Some(false));
     assert_eq!(ev.get("exit_code").and_then(Json::as_u64), Some(2));
-    assert!(ev.get("subject").is_some());
-    assert!(ev.get("policy").is_some());
-    assert!(ev.get("findings").is_some());
+    assert!(ev.get("subjects").is_some());
+    assert!(
+        ev.get("details")
+            .unwrap()
+            .get("observed")
+            .unwrap()
+            .get("policy_sha256")
+            .is_some()
+    );
+    assert!(ev.get("details").unwrap().get("findings").is_some());
     assert!(ev.get("claims").is_some());
     assert_ne!(
         ev.get("non_claims").unwrap().as_array().unwrap(),
@@ -689,7 +693,7 @@ fn sarif_sets_execution_successful_false_on_exit_two_and_evidence_envelope_has_r
     let bad_ev_json = json::parse(&std::fs::read_to_string(&bad_ev).unwrap()).unwrap();
     assert_eq!(
         bad_ev_json.get("outcome").and_then(Json::as_str),
-        Some("inconclusive")
+        Some("unknown")
     );
     assert_eq!(
         bad_ev_json.get("complete").and_then(Json::as_bool),
@@ -718,7 +722,7 @@ fn demo_subcommand_runs_without_llvm_in_text_json_and_sarif() {
         ev_json.get("schema").and_then(Json::as_str),
         Some("thulite-evidence-v1")
     );
-    assert_eq!(ev_json.get("outcome").and_then(Json::as_str), Some("fail"));
+    assert_eq!(ev_json.get("outcome").and_then(Json::as_str), Some("info"));
     assert_eq!(ev_json.get("complete").and_then(Json::as_bool), Some(true));
 
     let demo_json = gate(&["demo", "--json"]);

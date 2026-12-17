@@ -1,7 +1,7 @@
 //! Small, fail-closed proofs of the length of one contiguous zero fill.
 //! No summing across calls, branches, or arbitrary scalar stores.
 
-use super::{Arch, Body, Insn, split_operands, x86_is_zero_immediate};
+use super::{Arch, Body, Insn, base_mnemonic, split_operands, x86_is_zero_immediate};
 
 fn number(text: &str) -> Option<u64> {
     let n = text.strip_prefix(['$', '#'])?;
@@ -20,7 +20,7 @@ pub(super) fn memset(arch: Arch, body: &Body, i: usize) -> Option<u64> {
             break;
         }
         let insn = body.insns.get(j)?;
-        let op = insn.mnemonic.as_str();
+        let op = base_mnemonic(&insn.mnemonic);
         let ops = split_operands(&insn.operands);
         match (arch, op, ops.as_slice()) {
             (Arch::X86_64, "mov" | "movl" | "movq" | "movabsq", [src, dst]) => {
@@ -65,7 +65,7 @@ pub(super) fn memset(arch: Arch, body: &Body, i: usize) -> Option<u64> {
 
 fn counter_init(arch: Arch, init: &Insn, counter: &str) -> Option<u64> {
     let ops = split_operands(&init.operands);
-    let value = match (arch, init.mnemonic.as_str(), ops.as_slice()) {
+    let value = match (arch, base_mnemonic(&init.mnemonic), ops.as_slice()) {
         (Arch::X86_64, "mov" | "movq" | "movl", [n, "%ecx" | "%rcx"]) if counter == "%rcx" => n,
         (Arch::Aarch64, "mov" | "movz", [dst, n])
             if *dst == counter
@@ -84,18 +84,20 @@ pub(super) fn store(arch: Arch, body: &Body, i: usize) -> Option<u64> {
     let init = body.insns.get(i.checked_sub(1)?)?;
     let tail = body.insns.get(i..)?;
     let first = tail.first()?;
-    if let Some(width) = match first.mnemonic.as_str() {
-        "rep stosb" => Some(1),
-        "rep stosw" => Some(2),
-        "rep stosl" | "rep stosd" => Some(4),
-        "rep stosq" => Some(8),
-        _ => None,
-    } {
+    if super::x86_repeat(&first.mnemonic)
+        && let Some(width) = match base_mnemonic(&first.mnemonic) {
+            "stosb" => Some(1),
+            "stosw" => Some(2),
+            "stosl" | "stosd" => Some(4),
+            "stosq" => Some(8),
+            _ => None,
+        }
+    {
         if body.join_points.contains(&i) {
             return None;
         }
         // LLVM may zero the accumulator between the count and the store.
-        let count = if matches!(init.mnemonic.as_str(), "xorl" | "xorq")
+        let count = if matches!(base_mnemonic(&init.mnemonic), "xorl" | "xorq")
             && matches!(
                 init.operands.replace(' ', "").as_str(),
                 "%eax,%eax" | "%rax,%rax"
@@ -113,19 +115,20 @@ pub(super) fn store(arch: Arch, body: &Body, i: usize) -> Option<u64> {
     let (counter, width, offset) = match (arch, tail, ops.as_slice()) {
         (Arch::X86_64, [_, step, dec, branch, ..], [src, "(%rdi)"])
             if x86_is_zero_immediate(src)
-                && first.mnemonic == "movb"
-                && matches!(step.mnemonic.as_str(), "inc" | "incq")
+                && base_mnemonic(&first.mnemonic) == "movb"
+                && matches!(base_mnemonic(&step.mnemonic), "inc" | "incq")
                 && step.operands == "%rdi"
-                && matches!(dec.mnemonic.as_str(), "dec" | "decq")
+                && matches!(base_mnemonic(&dec.mnemonic), "dec" | "decq")
                 && dec.operands == "%rcx"
-                && matches!(branch.mnemonic.as_str(), "jne" | "jnz") =>
+                && matches!(base_mnemonic(&branch.mnemonic), "jne" | "jnz") =>
         {
             ("%rcx", 1, 3)
         }
         (Arch::Aarch64, [_, dec, branch, ..], [src, "[x0]", step])
-            if dec.mnemonic == "subs" && matches!(branch.mnemonic.as_str(), "b.ne" | "bne") =>
+            if dec.mnemonic == "subs"
+                && matches!(base_mnemonic(&branch.mnemonic), "b.ne" | "bne") =>
         {
-            let width = match (first.mnemonic.as_str(), *src) {
+            let width = match (base_mnemonic(&first.mnemonic), *src) {
                 ("strb", "wzr") => 1,
                 ("strh", "wzr") => 2,
                 ("str", "wzr") => 4,

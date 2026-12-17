@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! `toolmark`: see the library documentation and `--help`.
 
 use std::process::ExitCode;

@@ -497,6 +497,8 @@ fn linked_json_names_the_disassembler_under_observed() {
             raw: vec!["select".to_owned()],
             place: "0x1000..0x1004".to_owned(),
             instruction_count: 1,
+            body: toolmark::model::Body::default(),
+            timing_profile: None,
             checks: vec![Check {
                 rule: "no_branches",
                 passed: true,

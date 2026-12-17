@@ -67,6 +67,8 @@ pub fn classify_format(file_format: &str) -> Option<(Arch, Format)> {
             return None;
         }
         Arch::Aarch64
+    } else if matches!(text.as_str(), "elf64-littleriscv" | "elf64-riscv") {
+        Arch::Riscv64
     } else {
         return None;
     };
@@ -75,7 +77,8 @@ pub fn classify_format(file_format: &str) -> Option<(Arch, Format)> {
 
 /// Splits a `path:\tfile format <name>` line into archive member and format.
 fn file_header(line: &str) -> Option<(String, &str)> {
-    let (path, format) = line.split_once(":\tfile format ")?;
+    let (path, format) = line.rsplit_once("file format ")?;
+    let path = path.trim_end().strip_suffix(':')?;
     let member = path
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once('('))
@@ -237,10 +240,6 @@ pub struct RangeDump {
     pub problems: Vec<String>,
 }
 
-const X86_PREFIXES: &[&str] = &[
-    "rep", "repe", "repz", "repne", "repnz", "lock", "notrack", "data16", "bnd",
-];
-
 /// Splits `text <note>` at the note, when `text` ends with one.
 fn trailing_note(text: &str) -> (&str, Option<&str>) {
     let trimmed = text.trim_end();
@@ -261,7 +260,28 @@ fn leading_address(text: &str) -> Option<u64> {
 fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
     let (address, rest) = line.trim_start().split_once(':')?;
     let address = hex(address)?;
-    let (bytes, text) = rest.split_once('\t').unwrap_or((rest, ""));
+    let (bytes, text) = if arch == Arch::Riscv64 {
+        // LLVM prints one 16/32-bit word or a sequence of individual bytes.
+        // Never consume a hex-looking mnemonic like "add".
+        let mut tail = rest.trim_start();
+        let mut size = 0;
+        while let Some(word) = tail.split_whitespace().next() {
+            if !matches!(word.len(), 2 | 4 | 8) || hex(word).is_none() {
+                break;
+            }
+            size += word.len();
+            tail = tail.get(word.len()..)?.trim_start();
+            if word.len() != 2 || size >= 8 {
+                break;
+            }
+        }
+        if !matches!(size, 4 | 8) {
+            return None;
+        }
+        (rest.get(..rest.len().checked_sub(tail.len())?)?, tail)
+    } else {
+        rest.split_once('\t').unwrap_or((rest, ""))
+    };
     let mut digits = 0_u64;
     for word in bytes.split_whitespace() {
         if !word.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -274,30 +294,22 @@ fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
     }
     let text = text.replace('\t', " ");
     let comment_marker = match (arch, format) {
-        (Arch::X86_64, _) => " #",
+        (Arch::X86_64 | Arch::Riscv64, _) => " #",
         (Arch::Aarch64, Format::Elf) => " //",
         (Arch::Aarch64, Format::MachO) => " ;",
     };
     let (code, comment) = text
         .split_once(comment_marker)
         .map_or((text.as_str(), ""), |(code, comment)| (code, comment));
-    let mut rest = code.trim();
-    let mut mnemonic = String::new();
-    loop {
-        let end = rest.find(' ').unwrap_or(rest.len());
-        let word = rest.get(..end)?.to_ascii_lowercase();
-        rest = rest.get(end..)?.trim_start();
-        if !mnemonic.is_empty() && !word.is_empty() {
-            mnemonic.push(' ');
-        }
-        mnemonic.push_str(&word);
-        let is_prefix = arch == Arch::X86_64 && X86_PREFIXES.contains(&word.as_str());
-        if !is_prefix || rest.is_empty() {
-            break;
-        }
-    }
+    let (mut mnemonic, rest) = crate::asm::mnemonic_and_rest(arch, code);
     let (operands, target_note) = trailing_note(rest);
-    let target_address = target_note.and_then(|_| {
+    if arch == Arch::X86_64 && crate::asm::ambiguous_x86(&mnemonic, operands) {
+        mnemonic.insert_str(0, "<unrecognized prefix> ");
+    }
+    let target_address = (target_note.is_some()
+        || crate::rules::takes_code_target(arch, &mnemonic))
+    .then_some(())
+    .and_then(|()| {
         let last = operands.rsplit([' ', ',']).next()?;
         hex(last.strip_prefix("0x")?)
     });
@@ -748,10 +760,35 @@ mod tests {
             "elf32-i386",
             "elf64-bigaarch64",
             "wasm",
-            "elf64-littleriscv",
+            "elf32-littleriscv",
         ] {
             assert_eq!(classify_format(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn rv64_mixed_width_listings_and_unannotated_branches() {
+        assert_eq!(
+            classify_format("elf64-littleriscv"),
+            Some((Arch::Riscv64, Format::Elf))
+        );
+        for line in [
+            "  8: c589   c.beqz a1, 0x12",
+            "  8: 89 c5\tc.beqz\ta1, 0x12 <f+0x12>",
+        ] {
+            let insn = super::instruction_line(line, Arch::Riscv64, Format::Elf).unwrap();
+            assert_eq!(insn.len, 2);
+            assert_eq!(insn.mnemonic, "c.beqz");
+            assert_eq!(insn.target_address, Some(0x12));
+        }
+        let insn = super::instruction_line(
+            " a: 33 85 b5 00  add a0, a1, a1",
+            Arch::Riscv64,
+            Format::Elf,
+        )
+        .unwrap();
+        assert_eq!(insn.len, 4);
+        assert_eq!(insn.mnemonic, "add");
     }
 
     #[test]

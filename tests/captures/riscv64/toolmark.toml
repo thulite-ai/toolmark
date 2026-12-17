@@ -1,0 +1,8 @@
+version = 1
+[[symbol]]
+name = "mix"
+arch = "riscv64"
+forbid_division = true
+no_branches = true
+fixed_addresses = true
+timing_profile = "riscv-zkt"

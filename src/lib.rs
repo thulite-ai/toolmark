@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Checks named functions for division instructions, conditional branches
 //! and missing wipes, in compiler-emitted assembly and in the final linked
 //! binary, from one declarative policy.
@@ -27,6 +29,7 @@ pub mod cli;
 pub mod compare;
 pub mod demangle;
 pub mod demo;
+mod html;
 pub mod inspect;
 pub mod json;
 pub mod model;

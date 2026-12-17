@@ -1,7 +1,7 @@
 //! Versioned, SHA-256-digested hardware data-independent timing opcode
 //! allowlists (`arm-dit`, `intel-doit`, `riscv-zkt`).
 //!
-//! Each profile checks instruction mnemonic allowlist membership only. It does
+//! Each profile checks a versioned opcode list and selected operand restrictions. It does
 //! **not** prove that CPU mode bits (`PSTATE.DIT`,
 //! `IA32_UARCH_MISC_CTL.DOITM`) are enabled at runtime, nor does it prove
 //! absence of cache, memory-address, or microarchitectural side channels.
@@ -18,16 +18,16 @@ pub const ARM_DIT_VERSION: &str = "arm-dit-v1";
 pub const INTEL_DOIT_VERSION: &str = "intel-doit-v1";
 
 /// Version tag of the RISC-V `Zkt` opcode allowlist.
-pub const RISCV_ZKT_VERSION: &str = "riscv-zkt-v1";
+pub const RISCV_ZKT_VERSION: &str = "riscv-zkt-v2";
 
 /// Explicit non-claim attached whenever `arm-dit` is checked.
 pub const ARM_DIT_NON_CLAIM: &str = "allowlist membership only (arm-dit-v1): does not prove CPU mode bit PSTATE.DIT is enabled at runtime, nor absence of memory-address, cache, or microarchitectural leaks";
 
 /// Explicit non-claim attached whenever `intel-doit` is checked.
-pub const INTEL_DOIT_NON_CLAIM: &str = "allowlist membership only (intel-doit-v1): does not prove CPU mode bit IA32_UARCH_MISC_CTL.DOITM is enabled at runtime, nor absence of memory-address, cache, or microarchitectural leaks";
+pub const INTEL_DOIT_NON_CLAIM: &str = "allowlist and operand checks only (intel-doit-v1): does not prove CPU mode bit IA32_UARCH_MISC_CTL.DOITM is enabled at runtime, nor absence of memory-address, cache, or microarchitectural leaks";
 
 /// Explicit non-claim attached whenever `riscv-zkt` is checked.
-pub const RISCV_ZKT_NON_CLAIM: &str = "allowlist membership only (riscv-zkt-v1): does not prove target silicon implements the RISC-V Zkt extension, nor absence of memory-address, cache, or microarchitectural leaks";
+pub const RISCV_ZKT_NON_CLAIM: &str = "riscv-zkt-v2 checks RV64 instruction forms only. Loads, stores and control flow (including returns) are outside the normative Zkt DIEL guarantee. Pair with fixed_addresses and no_branches (forbid_branches). Does not establish Zkt support on silicon, encoding of aliases or HINTs, or absence of cache effects.";
 
 /// Sorted allowlist of AArch64 mnemonics covered by Armv8.4-A `FEAT_DIT`
 /// (data-independent timing when `PSTATE.DIT == 1`) plus unconditional control,
@@ -986,18 +986,13 @@ const INTEL_DOIT_OPCODES: &[&str] = &[
     "xorw",
 ];
 
-/// Sorted allowlist of RISC-V mnemonics covered by the ratified `Zkt`
-/// (Data Independent Execution Latency) extension plus standard memory and
-/// unconditional control glue.
+/// Scalar Cryptography 1.0.1, Zkt listings, RV64 column. No memory,
+/// control-flow, fence, RV32-only opcodes, or assembler aliases here.
 const RISCV_ZKT_OPCODES: &[&str] = &[
     "add",
     "addi",
     "addiw",
     "addw",
-    "aes32dsi",
-    "aes32dsmi",
-    "aes32esi",
-    "aes32esmi",
     "aes64ds",
     "aes64dsm",
     "aes64es",
@@ -1010,37 +1005,36 @@ const RISCV_ZKT_OPCODES: &[&str] = &[
     "andn",
     "auipc",
     "brev8",
+    "c.add",
+    "c.addi",
+    "c.addiw",
+    "c.addw",
+    "c.and",
+    "c.andi",
+    "c.lui",
+    "c.mv",
+    "c.nop",
+    "c.or",
+    "c.slli",
+    "c.srai",
+    "c.srli",
+    "c.sub",
+    "c.subw",
+    "c.xor",
     "clmul",
     "clmulh",
-    "clmulr",
-    "fence",
-    "jal",
-    "lb",
-    "lbu",
-    "ld",
-    "lh",
-    "lhu",
-    "li",
     "lui",
-    "lw",
-    "lwu",
     "mul",
     "mulh",
     "mulhsu",
     "mulhu",
     "mulw",
-    "mv",
-    "neg",
-    "negw",
-    "nop",
-    "not",
     "or",
     "ori",
     "orn",
     "pack",
     "packh",
     "packw",
-    "ret",
     "rev8",
     "rol",
     "rolw",
@@ -1048,26 +1042,14 @@ const RISCV_ZKT_OPCODES: &[&str] = &[
     "rori",
     "roriw",
     "rorw",
-    "sb",
-    "sd",
-    "seqz",
-    "sext.w",
-    "sgtz",
-    "sh",
     "sha256sig0",
     "sha256sig1",
     "sha256sum0",
     "sha256sum1",
     "sha512sig0",
-    "sha512sig0h",
-    "sha512sig0l",
     "sha512sig1",
-    "sha512sig1h",
-    "sha512sig1l",
     "sha512sum0",
-    "sha512sum0r",
     "sha512sum1",
-    "sha512sum1r",
     "sll",
     "slli",
     "slliw",
@@ -1076,12 +1058,10 @@ const RISCV_ZKT_OPCODES: &[&str] = &[
     "slti",
     "sltiu",
     "sltu",
-    "sltz",
     "sm3p0",
     "sm3p1",
     "sm4ed",
     "sm4ks",
-    "snez",
     "sra",
     "srai",
     "sraiw",
@@ -1092,18 +1072,31 @@ const RISCV_ZKT_OPCODES: &[&str] = &[
     "srlw",
     "sub",
     "subw",
-    "sw",
-    "unzip",
     "xnor",
     "xor",
     "xori",
     "xperm4",
     "xperm8",
-    "zext.b",
-    "zext.h",
-    "zext.w",
-    "zip",
 ];
+
+/// Common assembler aliases for integer instructions. Their final expansion
+/// must be checked in linked mode.
+pub(super) fn rv_alias(op: &str) -> bool {
+    matches!(
+        op,
+        "li" | "mv"
+            | "neg"
+            | "negw"
+            | "nop"
+            | "not"
+            | "seqz"
+            | "sext.w"
+            | "sgtz"
+            | "sltz"
+            | "snez"
+            | "zext.b"
+    )
+}
 
 /// Version identifier of `profile` (for example `"arm-dit-v1"`).
 #[must_use]
@@ -1147,24 +1140,62 @@ pub fn digest(profile: TimingProfile) -> String {
     sha256::hex_digest(canonical.as_bytes())
 }
 
-/// Whether `mnemonic` (already lowercased) is a member of `profile`'s allowlist.
+/// Mnemonic membership only. Operand checks and non-Zkt glue are separate.
 #[must_use]
 pub fn allows(profile: TimingProfile, mnemonic: &str) -> bool {
     let table = opcodes(profile);
-    if table.binary_search(&mnemonic).is_ok() {
-        return true;
+    if profile != TimingProfile::IntelDoit {
+        return table.binary_search(&mnemonic).is_ok();
     }
-    // Allow `notrack jmpq` or `data16 nop` where only a benign prefix precedes
-    // an allowlisted instruction, while never stripping data-dependent `repe`/`repne`.
-    if profile == TimingProfile::IntelDoit
-        && let Some(rest) = mnemonic
-            .strip_prefix("notrack ")
-            .or_else(|| mnemonic.strip_prefix("data16 "))
-            .or_else(|| mnemonic.strip_prefix("bnd "))
-    {
-        return table.binary_search(&rest).is_ok();
+    let op = super::base_mnemonic(mnemonic);
+    let mut repeated = false;
+    for word in mnemonic.split_whitespace().take_while(|w| *w != op) {
+        if !crate::asm::x86_prefix(word) || matches!(word, "repe" | "repz" | "repne" | "repnz") {
+            return false;
+        }
+        repeated |= word == "rep";
     }
-    false
+    if repeated {
+        table.binary_search(&format!("rep {op}").as_str()).is_ok()
+    } else {
+        table.binary_search(&op).is_ok()
+    }
+}
+
+/// The same decision feeds findings and the HTML opcode counts.
+pub(crate) fn category(profile: TimingProfile, body: &Body, i: usize) -> &'static str {
+    let Some(insn) = body.insns.get(i) else {
+        return "rejected";
+    };
+    let m = insn.mnemonic.as_str();
+    if profile == TimingProfile::RiscvZkt {
+        if super::riscv::load(m)
+            || super::riscv::store_width(m).is_some()
+            || super::riscv::returns(insn)
+        {
+            return "outside Zkt";
+        }
+        if rv_alias(m) {
+            return "ALU alias";
+        }
+    }
+    if !allows(profile, m) {
+        return "rejected";
+    }
+    if profile == TimingProfile::IntelDoit {
+        let op = super::base_mnemonic(m);
+        if (matches!(op, "jmp" | "jmpq" | "call" | "callq") && insn.operands.starts_with('*'))
+            || (super::bit_test(op)
+                && super::split_operands(&insn.operands)
+                    .iter()
+                    .any(|x| super::x86_is_memory(x)))
+            || (super::x86_repeat(m)
+                && super::fill::store(crate::model::Arch::X86_64, body, i).is_none())
+        {
+            return "rejected";
+        }
+    }
+    "listed"
 }
 
 /// Checks every instruction in `body` against `profile`'s allowlist.
@@ -1172,20 +1203,29 @@ pub(super) fn check(profile: TimingProfile, body: &Body, shown: &str, outcome: &
     let ver = version(profile);
     let sha = digest(profile);
     let before = outcome.findings.len();
-    for insn in &body.insns {
-        if !allows(profile, &insn.mnemonic) {
+    let mut glue = 0;
+    for (i, insn) in body.insns.iter().enumerate() {
+        let class = category(profile, body, i);
+        glue += usize::from(class == "outside Zkt");
+        if class == "rejected" {
             outcome.findings.push(finding(
                 shown,
                 "timing_profile",
                 insn,
                 format!(
-                    "mnemonic `{}` is not in the {ver} allowlist (sha256 {sha})",
-                    insn.mnemonic
+                    "instruction form `{}` is outside the {ver} allowlist (sha256 {sha})",
+                    insn.text()
                 ),
             ));
         }
     }
     let found = outcome.findings.len().saturating_sub(before);
+    let mut observed = vec![format!("non-claim: {}", non_claim(profile))];
+    if profile == TimingProfile::RiscvZkt {
+        observed.push(format!(
+            "{glue} load/store/return instruction(s) outside normative Zkt DIEL"
+        ));
+    }
     outcome.checks.push(Check {
         rule: "timing_profile",
         passed: found == 0,
@@ -1193,7 +1233,7 @@ pub(super) fn check(profile: TimingProfile, body: &Body, shown: &str, outcome: &
             "{found} non-allowlisted mnemonics in {} instructions (profile {ver}, sha256 {sha})",
             body.insns.len()
         ),
-        observed: vec![format!("non-claim: {}", non_claim(profile))],
+        observed,
         wipe_coverage: None,
     });
 }

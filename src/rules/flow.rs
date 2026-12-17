@@ -4,16 +4,25 @@
 use super::{Arch, Body, BranchKind, Insn, base_mnemonic, branch_kind, is_jump};
 use std::collections::BTreeSet;
 
-pub(super) fn terminal(arch: Arch, insn: &Insn) -> bool {
+pub(crate) fn terminal(arch: Arch, insn: &Insn) -> bool {
     let op = base_mnemonic(&insn.mnemonic);
     is_jump(arch, insn)
         || match arch {
             Arch::X86_64 => {
-                op.starts_with("ret")
-                    || op.starts_with("iret")
+                matches!(
+                    op,
+                    "ret" | "retq" | "retw" | "retl" | "syscall" | "sysret" | "sysretq"
+                ) || op.starts_with("iret")
                     || matches!(
                         op,
                         "ud0" | "ud1" | "ud2" | "ud2a" | "hlt" | "int3" | "lretq" | "ljmp"
+                    )
+            }
+            Arch::Riscv64 => {
+                super::riscv::returns(insn)
+                    || matches!(
+                        op,
+                        "ebreak" | "c.ebreak" | "unimp" | "c.unimp" | "ecall" | "mret" | "sret"
                     )
             }
             Arch::Aarch64 => matches!(
@@ -31,6 +40,64 @@ pub(super) fn terminal(arch: Arch, insn: &Insn) -> bool {
                     | "b.nv"
             ),
         }
+}
+
+/// How control leaves one instruction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Control {
+    Fall,
+    Jump(usize),
+    Branch(usize),
+    Return,
+    /// Leaves the body through a jump (a tail call when it names a target).
+    Leave {
+        conditional: bool,
+    },
+    Stop,
+}
+
+pub(crate) fn control(arch: Arch, insn: &Insn) -> Control {
+    let terminal = terminal(arch, insn);
+    let op = base_mnemonic(&insn.mnemonic);
+    if is_jump(arch, insn) || branch_kind(arch, insn) == Some(BranchKind::Conditional) {
+        return match insn.target_local {
+            Some(t) if terminal => Control::Jump(t),
+            Some(t) => Control::Branch(t),
+            None => Control::Leave {
+                conditional: !terminal,
+            },
+        };
+    }
+    if !terminal {
+        return Control::Fall;
+    }
+    let returns = match arch {
+        Arch::X86_64 => matches!(op, "ret" | "retq" | "retl" | "retw"),
+        Arch::Riscv64 => super::riscv::returns(insn),
+        Arch::Aarch64 => matches!(op, "ret" | "retaa" | "retab"),
+    };
+    let traps = matches!(
+        op,
+        "ud0"
+            | "ud1"
+            | "ud2"
+            | "ud2a"
+            | "hlt"
+            | "int3"
+            | "brk"
+            | "udf"
+            | "ebreak"
+            | "c.ebreak"
+            | "unimp"
+            | "c.unimp"
+    );
+    if returns {
+        Control::Return
+    } else if traps {
+        Control::Stop
+    } else {
+        Control::Leave { conditional: false }
+    }
 }
 
 #[derive(Default)]
@@ -69,13 +136,14 @@ impl Flow {
                     }
                 }
             };
-            if !terminal(arch, insn) {
-                edge(i.saturating_add(1));
-            }
-            if (is_jump(arch, insn) || branch_kind(arch, insn) == Some(BranchKind::Conditional))
-                && let Some(target) = insn.target_local
-            {
-                edge(target);
+            match control(arch, insn) {
+                Control::Fall | Control::Leave { conditional: true } => edge(i.saturating_add(1)),
+                Control::Jump(t) => edge(t),
+                Control::Branch(t) => {
+                    edge(i.saturating_add(1));
+                    edge(t);
+                }
+                Control::Leave { conditional: false } | Control::Return | Control::Stop => {}
             }
         }
 

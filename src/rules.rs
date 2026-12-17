@@ -22,7 +22,8 @@
 
 mod bytes;
 mod fill;
-mod flow;
+pub(crate) mod flow;
+mod riscv;
 mod slice;
 pub mod timing;
 
@@ -101,6 +102,8 @@ pub struct Finding {
 pub struct Outcome {
     /// One result per rule the entry turns on.
     pub checks: Vec<Check>,
+    /// A bounded data-flow check exhausted its analysis budget.
+    pub incomplete: bool,
     /// Every instruction that breaks a rule.
     pub findings: Vec<Finding>,
 }
@@ -155,8 +158,103 @@ pub enum BranchKind {
 
 /// The last word of a mnemonic, which is the instruction itself when a
 /// prefix such as `rep` or `lock` was joined in front of it.
-fn base_mnemonic(mnemonic: &str) -> &str {
+pub(crate) fn base_mnemonic(mnemonic: &str) -> &str {
     mnemonic.rsplit(' ').next().unwrap_or(mnemonic)
+}
+
+fn x86_repeat(mnemonic: &str) -> bool {
+    mnemonic
+        .split_whitespace()
+        .any(|word| word.starts_with("rep"))
+}
+
+fn conditional_repeat(mnemonic: &str) -> bool {
+    mnemonic
+        .split_whitespace()
+        .any(|word| matches!(word, "repe" | "repz" | "repne" | "repnz"))
+        || (x86_repeat(mnemonic) && x86_stem(base_mnemonic(mnemonic), &["cmps", "scas"]).is_some())
+}
+
+fn bit_test(m: &str) -> bool {
+    x86_stem(m, &["bt", "btc", "bts", "btr"]).is_some()
+}
+
+// Exact mnemonic sets only. Timing membership supplies known spellings,
+// never an exemption from the independent operand and address checks.
+pub(crate) fn known_x86(m: &str) -> bool {
+    timing::opcodes(crate::policy::TimingProfile::IntelDoit)
+        .binary_search(&m)
+        .is_ok()
+        || X86_DIVISION.contains(&m)
+        || X86_NON_WRITERS.contains(&m)
+        || X86_VECTOR_MOVES.contains(&m)
+        || bit_test(m)
+        || x86_stem(
+            m,
+            &[
+                "movs", "cmps", "scas", "lods", "ins", "outs", "stos", "idiv", "div", "lea", "ret",
+                "call", "jmp", "loop", "loope", "loopne", "loopz", "loopnz", "xadd", "cmpxchg",
+            ],
+        )
+        .is_some()
+        || matches!(
+            m,
+            "fnop"
+                | "endbr32"
+                | "std"
+                | "ud0"
+                | "ud1"
+                | "ud2a"
+                | "leave"
+                | "leaveq"
+                | "pushf"
+                | "pushfq"
+                | "popf"
+                | "popfq"
+                | "clwb"
+                | "prefetch"
+                | "prefetchwt1"
+                | "prefetchit0"
+                | "prefetchit1"
+                | "movsd"
+                | "cmpsd"
+                | "movss"
+                | "vmovsd"
+                | "vmovss"
+                | "jo"
+                | "jno"
+                | "jb"
+                | "jc"
+                | "jnae"
+                | "jnb"
+                | "jnc"
+                | "jae"
+                | "je"
+                | "jz"
+                | "jne"
+                | "jnz"
+                | "jbe"
+                | "jna"
+                | "ja"
+                | "jnbe"
+                | "js"
+                | "jns"
+                | "jp"
+                | "jpe"
+                | "jnp"
+                | "jpo"
+                | "jl"
+                | "jnge"
+                | "jge"
+                | "jnl"
+                | "jle"
+                | "jng"
+                | "jg"
+                | "jnle"
+                | "jcxz"
+                | "jecxz"
+                | "jrcxz"
+        )
 }
 
 /// Whether an x86-64 `*...` indirect target goes through a verified linker GOT
@@ -176,10 +274,7 @@ pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => {
-            let stops_on_data = ["repe ", "repz ", "repne ", "repnz "]
-                .iter()
-                .any(|prefix| insn.mnemonic.starts_with(prefix));
-            if stops_on_data {
+            if conditional_repeat(&insn.mnemonic) {
                 Some(BranchKind::ConditionalRepeat)
             } else if mnemonic.starts_with("jmp") {
                 let through_register_or_table =
@@ -197,6 +292,7 @@ pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
                 None
             }
         }
+        Arch::Riscv64 => riscv::branch(insn),
         Arch::Aarch64 => {
             // Every mnemonic that starts with `cb` is a compare-and-branch.
             if mnemonic.starts_with("b.")
@@ -225,6 +321,9 @@ pub fn takes_code_target(arch: Arch, mnemonic: &str) -> bool {
         Arch::X86_64 => {
             base.starts_with('j') || base.starts_with("call") || base.starts_with("loop")
         }
+        Arch::Riscv64 => {
+            riscv::conditional(base) || matches!(base, "j" | "jal" | "c.j" | "call" | "tail")
+        }
         Arch::Aarch64 => {
             matches!(base, "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz")
                 || base.starts_with("b.")
@@ -238,6 +337,7 @@ fn is_call(arch: Arch, insn: &Insn) -> bool {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => mnemonic.starts_with("call"),
+        Arch::Riscv64 => riscv::call(insn),
         Arch::Aarch64 => matches!(
             mnemonic,
             "bl" | "blr" | "blraa" | "blrab" | "blraaz" | "blrabz"
@@ -251,6 +351,7 @@ fn is_jump(arch: Arch, insn: &Insn) -> bool {
     let mnemonic = base_mnemonic(&insn.mnemonic);
     match arch {
         Arch::X86_64 => mnemonic.starts_with("jmp"),
+        Arch::Riscv64 => riscv::jump(insn),
         Arch::Aarch64 => matches!(mnemonic, "b" | "br" | "braa" | "brab" | "braaz" | "brabz"),
     }
 }
@@ -271,6 +372,9 @@ pub fn unsupported_in_mode(rule: &SymbolRule, mode: Mode) -> Option<String> {
 pub fn unsupported_in_run(rule: &SymbolRule, mode: Mode, arch: Arch) -> Option<String> {
     if let Some(problem) = unsupported_in_mode(rule, mode) {
         return Some(problem);
+    }
+    if arch == Arch::Riscv64 && (rule.slice_ct_eq || rule.min_memset_bytes > 0) {
+        return Some("slice_ct_eq and min_memset_bytes are not modeled on riscv64".to_owned());
     }
     if let Some(profile) = rule.timing_profile
         && profile.arch() != Some(arch)
@@ -458,6 +562,10 @@ fn division(
                     || op.starts_with("fidiv"),
                 X86_DIVISION,
             ),
+            Arch::Riscv64 => (
+                matches!(op, "fdiv.s" | "fdiv.d" | "fdiv.h" | "fdiv.q"),
+                riscv::DIVISION,
+            ),
             // `fdivr` is the SVE reversed form.
             Arch::Aarch64 => (
                 matches!(op, "fdiv" | "fdivr") || op.starts_with("fdiv."),
@@ -500,10 +608,11 @@ fn division(
 fn mnemonics(body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome) {
     let before = outcome.findings.len();
     for insn in &body.insns {
-        let listed = rule
-            .forbid_mnemonics
-            .iter()
-            .any(|m| *m == insn.mnemonic || m == base_mnemonic(&insn.mnemonic));
+        let listed = rule.forbid_mnemonics.iter().any(|m| {
+            let mut pattern = m.split_whitespace();
+            pattern.next_back() == Some(base_mnemonic(&insn.mnemonic))
+                && pattern.all(|prefix| insn.mnemonic.split_whitespace().any(|p| p == prefix))
+        });
         if listed {
             outcome.findings.push(finding(
                 shown,
@@ -642,6 +751,7 @@ fn wipe(
     let mut scan = match arch {
         Arch::X86_64 => scan_x86_64(&ctx),
         Arch::Aarch64 => scan_aarch64(&ctx),
+        Arch::Riscv64 => riscv::scan(&ctx),
     };
     let dead = body.insns.len().saturating_sub(ctx.flow.reachable.len());
     if dead > 0 {
@@ -1199,7 +1309,7 @@ fn scan_x86_64(ctx: &WipeContext<'_>) -> WipeScan {
         let before = prev;
         prev = Some(insn);
         let mnemonic = base_mnemonic(&insn.mnemonic);
-        let repeated = insn.mnemonic.starts_with("rep");
+        let repeated = x86_repeat(&insn.mnemonic);
         let ops = split_operands(&insn.operands);
         let store = |what: &str| format!("{what} at {}: {}", insn.at, insn.text());
 
@@ -1359,7 +1469,7 @@ const AARCH64_STORES: &[&str] = &[
 
 const AARCH64_NON_WRITERS: &[&str] = &[
     "cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "ret", "nop", "dmb", "dsb",
-    "isb", "yield", "prfm", "prfum", "hint", "bti", "msr", "brk", "udf",
+    "isb", "yield", "prfm", "prfum", "hint", "bti", "msr", "brk", "udf", "dc", "ic", "at", "tlbi",
 ];
 
 fn aarch64_is_zero_source(operand: &str, zero: &BTreeSet<String>) -> bool {

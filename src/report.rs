@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::json::{Value as Json, field, push_string};
+use crate::json::{Value as Json, field};
 use crate::model::{Arch, InputKind, Mode};
 use crate::rules::{Check, Finding, WipeCoverage};
 
@@ -74,6 +74,10 @@ pub struct SymbolReport {
     pub place: String,
     /// Number of instructions inspected in the resolved symbol body.
     pub instruction_count: usize,
+    /// Original decoded instructions and targets for offline visualization.
+    pub body: crate::model::Body,
+    /// Profile used to classify the instructions, if requested.
+    pub timing_profile: Option<crate::policy::TimingProfile>,
     /// One result per rule.
     pub checks: Vec<Check>,
 }
@@ -183,7 +187,7 @@ impl Report {
                 }
                 "no_float_div" => "no floating-point division instructions in passing symbols",
                 "no_branches" => {
-                    "no conditional branches, indirect jumps, indirect calls, or conditional string repeats in passing symbols"
+                    "passing symbols met the configured branch policy including any allowed loop back-edges"
                 }
                 "forbid_vt_compare" => {
                     "no calls or tail calls to variable-time comparison helpers in passing symbols"
@@ -201,7 +205,7 @@ impl Report {
                     "every requested byte interval of wipe_target was proven zero at every reachable return and tail-call exit in passing symbols"
                 }
                 "timing_profile" => {
-                    "every instruction mnemonic in passing symbols belonged to the configured versioned hardware timing allowlist"
+                    "passing symbols met the configured instruction profile including its permitted glue"
                 }
                 _ => continue,
             };
@@ -236,6 +240,7 @@ impl Report {
             "instruction-level rules do not prove full constant-time execution, absence of cache or speculative execution side channels, or microarchitectural timing invariance"
                 .to_owned(),
         );
+        out.push("Wipe floors exclude trap paths (ud2, brk), panic termination and unwinding. Calls, including panic calls, are assumed to be able to return. No cleanup during unwinding is established.".to_owned());
         let any_without_fixed = self
             .symbols
             .iter()
@@ -296,18 +301,18 @@ impl Report {
         let _ = writeln!(out, "mode: {}", self.mode);
         let _ = writeln!(out, "input kind: {}", self.input_kind);
         let _ = writeln!(out, "claim: {}", self.claim());
-        let _ = writeln!(out, "target: {} ({})", self.target, self.arch);
+        let _ = writeln!(out, "target: {} ({})", one_line(&self.target), self.arch);
         for input in &self.inputs {
-            let _ = writeln!(out, "input: {}", input.path);
-            let _ = writeln!(out, "input sha256: {}", input.sha256);
+            let _ = writeln!(out, "input: {}", one_line(&input.path));
+            let _ = writeln!(out, "input sha256: {}", one_line(&input.sha256));
         }
         for fact in &self.facts {
-            let _ = writeln!(out, "{fact}");
+            let _ = writeln!(out, "{}", one_line(fact));
         }
-        let _ = writeln!(out, "policy: {}", self.policy_path);
-        let _ = writeln!(out, "policy sha256: {}", self.policy_sha256);
+        let _ = writeln!(out, "policy: {}", one_line(&self.policy_path));
+        let _ = writeln!(out, "policy sha256: {}", one_line(&self.policy_sha256));
         if let Some(text) = &self.caller_supplied_provenance {
-            let _ = writeln!(out, "caller_supplied_provenance: {}", escape_one_line(text));
+            let _ = writeln!(out, "caller_supplied_provenance: {}", one_line(text));
         }
 
         let _ = writeln!(
@@ -317,7 +322,7 @@ impl Report {
             self.symbols.len()
         );
         for symbol in &self.symbols {
-            let _ = writeln!(out, "  symbol {}", symbol.shown);
+            let _ = writeln!(out, "  symbol {}", one_line(&symbol.shown));
             let raw: Vec<&str> = symbol
                 .raw
                 .iter()
@@ -325,27 +330,32 @@ impl Report {
                 .filter(|raw| *raw != symbol.shown)
                 .collect();
             if !raw.is_empty() {
-                let _ = writeln!(out, "    raw: {}", raw.join(", "));
+                let _ = writeln!(out, "    raw: {}", one_line(&raw.join(", ")));
             }
-            let _ = writeln!(out, "    policy: {}", symbol.entry);
-            let _ = writeln!(out, "    resolved: {}", symbol.place);
+            let _ = writeln!(out, "    policy: {}", one_line(&symbol.entry));
+            let _ = writeln!(out, "    resolved: {}", one_line(&symbol.place));
             for check in &symbol.checks {
                 let state = if check.passed { "ok" } else { "FAILED" };
-                let _ = writeln!(out, "    {}: {state}: {}", check.rule, check.summary);
+                let _ = writeln!(
+                    out,
+                    "    {}: {state}: {}",
+                    one_line(check.rule),
+                    one_line(&check.summary)
+                );
                 if explain_wipe && let Some(cov) = &check.wipe_coverage {
                     for line in &cov.ascii_map {
-                        let _ = writeln!(out, "      {line}");
+                        let _ = writeln!(out, "      {}", one_line(line));
                     }
                 }
                 for line in &check.observed {
-                    let _ = writeln!(out, "      {line}");
+                    let _ = writeln!(out, "      {}", one_line(line));
                 }
             }
         }
         if !self.not_checked.is_empty() {
             let _ = writeln!(out, "\nnot checked ({}):", self.not_checked.len());
             for line in &self.not_checked {
-                let _ = writeln!(out, "  {line}");
+                let _ = writeln!(out, "  {}", one_line(line));
             }
         }
         if !self.out_of_scope.is_empty() {
@@ -355,28 +365,32 @@ impl Report {
                 self.out_of_scope.len()
             );
             for line in &self.out_of_scope {
-                let _ = writeln!(out, "  {line}");
+                let _ = writeln!(out, "  {}", one_line(line));
             }
         }
         if !self.failures.is_empty() {
             let _ = writeln!(out, "\nrule failures ({}):", self.failures.len());
             for failure in &self.failures {
                 let src = match (&failure.source_file, failure.source_line) {
-                    (Some(file), Some(line)) => format!(" ({file}:{line})"),
-                    (Some(file), None) => format!(" ({file})"),
+                    (Some(file), Some(line)) => format!(" ({}:{line})", one_line(file)),
+                    (Some(file), None) => format!(" ({})", one_line(file)),
                     _ => String::new(),
                 };
                 let _ = writeln!(
                     out,
                     "  RULE FAILURE: {}: {}: `{}` at {}{src}: {}",
-                    failure.symbol, failure.rule, failure.instruction, failure.at, failure.detail
+                    one_line(&failure.symbol),
+                    one_line(failure.rule),
+                    one_line(&failure.instruction),
+                    one_line(&failure.at),
+                    one_line(&failure.detail)
                 );
             }
         }
         if !self.errors.is_empty() {
             let _ = writeln!(out, "\ninspection errors ({}):", self.errors.len());
             for error in &self.errors {
-                let _ = writeln!(out, "  INSPECTION ERROR: {error}");
+                let _ = writeln!(out, "  INSPECTION ERROR: {}", one_line(error));
             }
         }
         let pass_claim = match self.input_kind {
@@ -428,17 +442,17 @@ impl Report {
     /// `caller_supplied_provenance` is the `--compiler-provenance` flag.
     /// Digests, facts and the disassembler are under `observed`.
     #[must_use]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the object is one schema, written in the order a reader sees it"
-    )]
     pub fn render_json(&self) -> String {
+        self.report_json().render()
+    }
+
+    fn report_json(&self) -> Json {
         let verdict = match self.verdict() {
             Verdict::Pass => "pass",
             Verdict::RuleFailure => "rule_failure",
             Verdict::InspectionError => "inspection_error",
         };
-        let value = Json::Obj(vec![
+        Json::Obj(vec![
             field("schema_version", Json::Uint(1)),
             field("tool", Json::str("toolmark")),
             field("tool_version", Json::str(env!("CARGO_PKG_VERSION"))),
@@ -515,8 +529,7 @@ impl Report {
                 "non_claims",
                 Json::Arr(self.non_claims().into_iter().map(Json::Str).collect()),
             ),
-        ]);
-        value.render()
+        ])
     }
 
     /// The report as SARIF 2.1.0 JSON.
@@ -634,96 +647,109 @@ impl Report {
     /// policy binding, findings, explicit `claims`, and explicit `non_claims`.
     #[must_use]
     pub fn render_evidence(&self) -> String {
-        let outcome = match self.verdict() {
-            Verdict::Pass => "pass",
-            Verdict::RuleFailure => "fail",
-            Verdict::InspectionError => "inconclusive",
+        self.evidence().render()
+    }
+
+    pub(crate) fn evidence(&self) -> Evidence {
+        let mut receipt = Evidence::new("check");
+        receipt.exit_code = self.verdict().exit_code();
+        receipt.complete = self.errors.is_empty();
+        receipt.claims = self.claims();
+        receipt.non_claims.extend(self.non_claims());
+        receipt.details = self.report_json();
+        receipt.subject("policy", &self.policy_path, &self.policy_sha256);
+        let role = if self.mode == Mode::Asm {
+            "assembly"
+        } else {
+            "binary"
         };
-        let envelope = Json::Obj(vec![
+        for input in &self.inputs {
+            receipt.subject(role, &input.path, &input.sha256);
+        }
+        receipt
+    }
+}
+
+/// A single serializer for checks, comparisons and early failures.
+pub(crate) struct Evidence {
+    pub command: &'static str,
+    pub complete: bool,
+    pub exit_code: u8,
+    pub claims: Vec<String>,
+    pub non_claims: Vec<String>,
+    pub details: Json,
+    subjects: BTreeSet<(String, String, String)>,
+}
+
+impl Evidence {
+    pub(crate) fn new(command: &'static str) -> Self {
+        Self {
+            command,
+            complete: false,
+            exit_code: 2,
+            claims: Vec::new(),
+            non_claims: vec!["unsigned receipt does not establish signer authenticity".to_owned()],
+            details: Json::Obj(Vec::new()),
+            subjects: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn subject(&mut self, role: &str, name: &str, digest: &str) {
+        self.subjects
+            .insert((role.to_owned(), name.to_owned(), digest.to_owned()));
+    }
+
+    pub(crate) fn bind(&mut self, role: &str, name: &str, bytes: &[u8]) {
+        self.subject(role, name, &crate::sha256::hex_digest(bytes));
+    }
+
+    pub(crate) fn error(&mut self, error: &str) {
+        self.complete = false;
+        self.exit_code = 2;
+        self.claims.clear();
+        self.non_claims
+            .push("incomplete operation establishes no pass".to_owned());
+        self.details = Json::Obj(vec![field("error", Json::str(error))]);
+    }
+
+    pub(crate) fn render(self) -> String {
+        let outcome = match (self.command, self.exit_code) {
+            ("demo", 0) => "info",
+            (_, 0) if self.complete => "pass",
+            (_, 1) => "fail",
+            _ => "unknown",
+        };
+        let subjects = self
+            .subjects
+            .iter()
+            .map(|(role, name, digest)| {
+                Json::Obj(vec![
+                    field("role", Json::str(role)),
+                    field("name", Json::str(name)),
+                    field("sha256", Json::str(digest)),
+                ])
+            })
+            .collect();
+        Json::Obj(vec![
             field("schema", Json::str(EVIDENCE_SCHEMA)),
             field("tool", Json::str("toolmark")),
-            field("version", Json::str(env!("CARGO_PKG_VERSION"))),
-            field("claim", Json::str(self.claim())),
+            field("tool_version", Json::str(env!("CARGO_PKG_VERSION"))),
+            field("command", Json::str(self.command)),
             field("outcome", Json::str(outcome)),
-            field("complete", Json::Bool(self.errors.is_empty())),
-            field(
-                "exit_code",
-                Json::Uint(u64::from(self.verdict().exit_code())),
-            ),
-            field(
-                "subject",
-                Json::Obj(vec![
-                    field("mode", Json::str(self.mode.name())),
-                    field("input_kind", Json::str(self.input_kind.name())),
-                    field("target", Json::str(&self.target)),
-                    field("arch", Json::str(self.arch.name())),
-                    field(
-                        "inputs",
-                        Json::Arr(self.inputs.iter().map(input_json).collect()),
-                    ),
-                    field(
-                        "disassembler",
-                        disassembler_json(self.disassembler.as_ref()),
-                    ),
-                    field(
-                        "facts",
-                        Json::Arr(self.facts.iter().map(Json::str).collect()),
-                    ),
-                ]),
-            ),
-            field(
-                "policy",
-                Json::Obj(vec![
-                    field("path", Json::str(&self.policy_path)),
-                    field("sha256", Json::str(&self.policy_sha256)),
-                ]),
-            ),
-            field(
-                "caller_supplied_provenance",
-                match &self.caller_supplied_provenance {
-                    Some(text) => Json::str(text),
-                    None => Json::Null,
-                },
-            ),
-            field(
-                "findings",
-                Json::Arr(self.failures.iter().map(finding_json).collect()),
-            ),
-            field(
-                "inspection_errors",
-                Json::Arr(self.errors.iter().map(Json::str).collect()),
-            ),
-            field(
-                "coverage",
-                Json::Obj(vec![
-                    field(
-                        "checked",
-                        Json::Arr(self.symbols.iter().map(symbol_json).collect()),
-                    ),
-                    field(
-                        "allowed_inlined_omitted",
-                        Json::Arr(self.not_checked.iter().map(Json::str).collect()),
-                    ),
-                    field(
-                        "out_of_scope",
-                        Json::Arr(self.out_of_scope.iter().map(Json::str).collect()),
-                    ),
-                    field(
-                        "incomplete",
-                        Json::Arr(self.errors.iter().map(Json::str).collect()),
-                    ),
-                ]),
-            ),
+            field("complete", Json::Bool(self.complete && self.exit_code != 2)),
+            field("exit_code", Json::Uint(u64::from(self.exit_code))),
+            field("subjects", Json::Arr(subjects)),
             field(
                 "claims",
-                Json::Arr(self.claims().into_iter().map(Json::Str).collect()),
+                Json::Arr(self.claims.iter().map(Json::str).collect()),
             ),
             field(
                 "non_claims",
-                Json::Arr(self.non_claims().into_iter().map(Json::Str).collect()),
+                Json::Arr(self.non_claims.iter().map(Json::str).collect()),
             ),
-        ]);
-        envelope.render()
+            field("details", self.details),
+        ])
+        .render()
     }
 }
 
@@ -780,36 +806,12 @@ pub fn render_sarif_error(error: &str) -> String {
 /// failure that occurred before a [`Report`] could be constructed.
 #[must_use]
 pub fn render_evidence_error(policy_path: &str, error: &str) -> String {
-    let envelope = Json::Obj(vec![
-        field("schema", Json::str(EVIDENCE_SCHEMA)),
-        field("tool", Json::str("toolmark")),
-        field("version", Json::str(env!("CARGO_PKG_VERSION"))),
-        field(
-            "claim",
-            Json::str("inconclusive: inspection failed before analysis could complete"),
-        ),
-        field("outcome", Json::str("inconclusive")),
-        field("complete", Json::Bool(false)),
-        field("exit_code", Json::Uint(2)),
-        field("subject", Json::Null),
-        field(
-            "policy",
-            Json::Obj(vec![
-                field("path", Json::str(policy_path)),
-                field("sha256", Json::Null),
-            ]),
-        ),
-        field("findings", Json::Arr(Vec::new())),
-        field("inspection_errors", Json::Arr(vec![Json::str(error)])),
-        field("claims", Json::Arr(Vec::new())),
-        field(
-            "non_claims",
-            Json::Arr(vec![Json::str(
-                "inspection could not be completed; no pass or property is claimed",
-            )]),
-        ),
-    ]);
-    envelope.render()
+    let mut receipt = Evidence::new("check");
+    receipt.error(error);
+    if let Json::Obj(details) = &mut receipt.details {
+        details.push(field("policy_path", Json::str(policy_path)));
+    }
+    receipt.render()
 }
 
 fn sarif_rule_description(rule: &str) -> &'static str {
@@ -862,7 +864,7 @@ fn sarif_result_json(finding: &Finding, fallback_uri: &str) -> Json {
     };
     let mut phys = vec![field(
         "artifactLocation",
-        Json::Obj(vec![field("uri", Json::str(uri))]),
+        Json::Obj(vec![field("uri", Json::Str(path_uri(uri)))]),
     )];
     if let Some(start_line) = line {
         phys.push(field(
@@ -1032,13 +1034,60 @@ fn disassembler_json(disassembler: Option<&Disassembler>) -> Json {
     ])
 }
 
-/// One line for the text report: the JSON escapes, without the quotes.
-fn escape_one_line(text: &str) -> String {
-    let mut encoded = String::new();
-    push_string(&mut encoded, text);
-    encoded
-        .strip_prefix('"')
-        .and_then(|body| body.strip_suffix('"'))
-        .unwrap_or(&encoded)
-        .to_owned()
+/// Escape untrusted fields before interpolating them into human-readable lines.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if crate::json::unsafe_text(c) => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    // Keep CI command introducers inert even in viewers that search
+    // within a line instead of matching commands at its start.
+    if !out.contains("::") && !out.contains("##[") {
+        return out;
+    }
+    let lower = out.to_ascii_lowercase();
+    for marker in [
+        "::error",
+        "::warning",
+        "::notice",
+        "::debug",
+        "::group",
+        "::endgroup",
+        "::add-mask",
+        "::stop-commands",
+        "::set-output",
+        "::set-env",
+        "::add-path",
+        "##[",
+    ] {
+        if lower.contains(marker) {
+            return out.replace("::", "\\u003a:").replace("##[", "\\u0023#[");
+        }
+    }
+    out
+}
+
+/// Encode a path as UTF-8 octets, retaining only unreserved characters
+/// and path separators. A double leading slash must not create an authority.
+fn path_uri(path: &str) -> String {
+    let mut out = String::new();
+    for (i, byte) in path.bytes().enumerate() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~')
+            || (byte == b'/' && !(i == 0 && path.starts_with("//")))
+        {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }

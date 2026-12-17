@@ -32,13 +32,16 @@
 //! - Register-indexed lookups (such as S-box table accesses), loaded pointers,
 //!   loop-stepped pointers, and unsettled analyses fail closed as rule failures.
 
+mod rv;
+use super::flow::{Control, control};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::{
     Arch, Body, BranchKind, CallKind, Check, Finding, Insn, Outcome, WipeCoverage,
     X86_CALLER_SAVED, X86_GPR_GROUPS, X86_IMPLICIT_WRITERS, X86_NON_WRITERS, X86_VECTOR_MOVES,
-    X86_XORS, base_mnemonic, body_source, branch_kind, call_kind, finding, flow, is_call, is_jump,
+    X86_XORS, base_mnemonic, body_source, branch_kind, call_kind, finding, is_call, is_jump,
     is_zero_number, split_operands, takes_code_target, x86_is_memory, x86_is_register, x86_stem,
     x86_stos_accumulator, x86_vector_index,
 };
@@ -208,12 +211,13 @@ impl State {
                     .get(usize::from(n))
                     .map_or_else(String::new, |r| (*r).to_owned()),
                 Arch::Aarch64 => format!("g{n}"),
+                Arch::Riscv64 => format!("a{n}"),
             };
             regs.insert(key, Val::Ptr(Base::Arg(n), 0));
         }
         let sp = match arch {
             Arch::X86_64 => X86_SP,
-            Arch::Aarch64 => A64_SP,
+            Arch::Aarch64 | Arch::Riscv64 => A64_SP,
         };
         regs.insert(
             sp.to_owned(),
@@ -487,51 +491,6 @@ fn align(at: usize, val: Option<&Val>, mask: i64) -> Option<Val> {
     }
 }
 
-/// How control leaves one instruction.
-enum Control {
-    Fall,
-    Jump(usize),
-    Branch(usize),
-    Return,
-    /// Leaves the body through a jump (a tail call when it names a target).
-    Leave {
-        conditional: bool,
-    },
-    Stop,
-}
-
-fn control(arch: Arch, insn: &Insn) -> Control {
-    let terminal = flow::terminal(arch, insn);
-    let op = base_mnemonic(&insn.mnemonic);
-    if is_jump(arch, insn) || branch_kind(arch, insn) == Some(BranchKind::Conditional) {
-        return match insn.target_local {
-            Some(t) if terminal => Control::Jump(t),
-            Some(t) => Control::Branch(t),
-            None => Control::Leave {
-                conditional: !terminal,
-            },
-        };
-    }
-    if !terminal {
-        return Control::Fall;
-    }
-    let returns = match arch {
-        Arch::X86_64 => matches!(op, "ret" | "retq" | "retl" | "retw"),
-        Arch::Aarch64 => matches!(op, "ret" | "retaa" | "retab"),
-    };
-    let traps = matches!(
-        op,
-        "ud0" | "ud1" | "ud2" | "ud2a" | "hlt" | "int3" | "brk" | "udf"
-    );
-    if returns {
-        Control::Return
-    } else if traps {
-        Control::Stop
-    } else {
-        Control::Leave { conditional: false }
-    }
-}
-
 struct Ctx<'a> {
     arch: Arch,
     format: Format,
@@ -542,7 +501,7 @@ impl Ctx<'_> {
     const fn sp(&self) -> &'static str {
         match self.arch {
             Arch::X86_64 => X86_SP,
-            Arch::Aarch64 => A64_SP,
+            Arch::Aarch64 | Arch::Riscv64 => A64_SP,
         }
     }
 
@@ -551,6 +510,7 @@ impl Ctx<'_> {
         let key = match self.arch {
             Arch::X86_64 => (*X86_ARGS.get(n)?).to_owned(),
             Arch::Aarch64 => format!("g{n}"),
+            Arch::Riscv64 => format!("a{n}"),
         };
         st.regs.get(&key)
     }
@@ -644,6 +604,7 @@ fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
                 match ctx.arch {
                     Arch::X86_64 => x86_step(ctx, i, insn, &mut st, &mut log),
                     Arch::Aarch64 => a64_step(ctx, i, insn, &mut st, &mut log),
+                    Arch::Riscv64 => rv::step(ctx, insn, &mut st, &mut log),
                 }
                 edges.push(i.saturating_add(1));
             }
@@ -664,7 +625,12 @@ fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
             }
             Control::Leave { conditional } => {
                 let mut tail = st.clone();
-                let callee = callee(ctx.arch, insn, &tail);
+                let callee = if is_jump(ctx.arch, insn) || conditional {
+                    callee(ctx.arch, insn, &tail)
+                } else {
+                    log.push(LogEntry::clobber("unmodeled system exit"));
+                    None
+                };
                 ctx.call(&mut tail, callee.as_deref(), &mut log);
                 if let Some(target) = target {
                     let bytes = tail.target_spans(target).bytes();
@@ -678,6 +644,16 @@ fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
                 }
             }
             Control::Stop => {}
+        }
+        // An edge past the last decoded instruction (including a local
+        // end label) cannot inherit a successful exit from another path.
+        if edges.iter().any(|&t| t >= n) {
+            let mut unknown = st.clone();
+            unknown.zeroed.clear();
+            exits.insert(i, unknown);
+            log.push(LogEntry::clobber(
+                "fallthrough or jump beyond the body without an explicit exit",
+            ));
         }
         logs.insert(i, log);
         for t in edges {
@@ -721,6 +697,7 @@ fn callee(arch: Arch, insn: &Insn, st: &State) -> Option<String> {
             through.trim().to_owned()
         }
         Arch::Aarch64 => a64_key(insn.operands.trim())?,
+        Arch::Riscv64 => return None,
     };
     match st.regs.get(&reg) {
         Some(Val::Sym(name)) => Some(name.clone()),
@@ -930,6 +907,7 @@ pub(super) fn check(
     let ctx = Ctx { arch, format, rule };
     let target = rule.wipe_target;
     let analysis = analyze(&ctx, body, Some(target));
+    outcome.incomplete |= !analysis.settled;
     let observed = format_observed(&analysis, body);
     let (source_file, source_line) = body_source(body);
 
@@ -1090,6 +1068,7 @@ pub(super) fn check_fixed_addresses(
     let (source_file, source_line) = body_source(body);
 
     if !analysis.settled {
+        outcome.incomplete = true;
         outcome.findings.push(Finding {
             symbol: shown.to_owned(),
             rule: "fixed_addresses",
@@ -1122,6 +1101,7 @@ pub(super) fn check_fixed_addresses(
                 .push(finding(shown, "fixed_addresses", insn, detail));
         };
         match arch {
+            Arch::Riscv64 => rv::fixed(insn, st, &mut mem_ops, &mut fail),
             Arch::X86_64 => {
                 x86_check_fixed_insn(insn, st, &mut mem_ops, &mut fixed_notes, &mut fail);
             }
@@ -1164,20 +1144,61 @@ fn x86_check_fixed_insn(
     fail: &mut impl FnMut(String),
 ) {
     let m = base_mnemonic(&insn.mnemonic);
-    if m.starts_with("nop") || m == "fnop" || m.starts_with("lea") || m.starts_with("endbr") {
-        return;
-    }
-    if matches!(m, "xlat" | "xlatb")
-        || m.starts_with("vgather")
-        || m.starts_with("vpgather")
-        || m.starts_with("vscatter")
-        || m.starts_with("vpscatter")
+    // A fixed explicit operand cannot establish the full address set
+    // for implicit destinations, monitor state or extended state images.
+    if matches!(
+        m,
+        "maskmovdqu"
+            | "vmaskmovdqu"
+            | "maskmovq"
+            | "clzero"
+            | "monitor"
+            | "monitorx"
+            | "mwait"
+            | "mwaitx"
+            | "movdir64b"
+            | "enqcmd"
+            | "enqcmds"
+            | "xlat"
+            | "xlatb"
+    ) || [
+        "xsave",
+        "xrstor",
+        "fxsave",
+        "fxrstor",
+        "vgather",
+        "vpgather",
+        "vscatter",
+        "vpscatter",
+    ]
+    .iter()
+    .any(|stem| m.starts_with(stem))
     {
         *mem_ops = mem_ops.saturating_add(1);
         fail(format!(
-            "table-lookup or gather/scatter instruction `{m}` uses data-dependent memory addresses"
+            "implicit or indexed memory access in `{m}` cannot be proven fixed"
         ));
         return;
+    }
+    if !super::known_x86(m) {
+        fail(format!(
+            "unmodeled instruction or implicit address in `{m}`"
+        ));
+        return;
+    }
+    if x86_stem(m, &["nop", "lea"]).is_some() || matches!(m, "fnop" | "endbr32" | "endbr64") {
+        return;
+    }
+    if insn
+        .mnemonic
+        .split_whitespace()
+        .any(|p| matches!(p, "addr16" | "addr32" | "fs" | "gs"))
+    {
+        fail("address or segment override prevents proving the effective address".to_owned());
+        return;
+    }
+    if (m.starts_with("call") || m.starts_with("ret")) && st.sp_offset(X86_SP).is_none() {
+        fail("control transfer with an untracked stack pointer".to_owned());
     }
 
     let ops: Vec<&str> = split_operands(&insn.operands)
@@ -1185,18 +1206,26 @@ fn x86_check_fixed_insn(
         .map(|op| op.split(" {").next().unwrap_or(op).trim())
         .collect();
 
-    // String instructions access (%rdi) and/or (%rsi).
-    let is_string = x86_stos_accumulator(m).is_some()
-        || (["movs", "cmps", "scas", "lods", "ins", "outs"]
-            .iter()
-            .any(|stem| x86_suffix_width(m, stem).is_some())
-            && !ops.iter().any(|op| op.starts_with("%xmm")));
-    if is_string {
+    if super::bit_test(m)
+        && let [bit, dst] = ops.as_slice()
+        && x86_is_register(bit)
+        && x86_is_memory(dst)
+    {
         *mem_ops = mem_ops.saturating_add(1);
-        let cond_rep = ["repe ", "repz ", "repne ", "repnz "]
-            .iter()
-            .any(|p| insn.mnemonic.starts_with(p));
-        let repeated = insn.mnemonic.starts_with("rep");
+        fail("a register bit offset also indexes memory".to_owned());
+        return;
+    }
+    if (m.starts_with("prefetch") || matches!(m, "clflush" | "clflushopt" | "clwb"))
+        && !matches!(ops.as_slice(), [addr] if x86_is_memory(addr))
+    {
+        fail("missing cache operation address".to_owned());
+        return;
+    }
+
+    if let Some(stem) = string_op(m, &ops) {
+        *mem_ops = mem_ops.saturating_add(1);
+        let cond_rep = super::conditional_repeat(&insn.mnemonic);
+        let repeated = super::x86_repeat(&insn.mnemonic);
         if cond_rep {
             fail(
                 "conditional-repeat string instruction accesses a data-dependent address range"
@@ -1211,11 +1240,14 @@ fn x86_check_fixed_insn(
             );
             return;
         }
-        let reads_rsi = m.starts_with("movs") || m.starts_with("lods") || m.starts_with("cmps");
-        let accesses_rdi = m.starts_with("stos")
-            || m.starts_with("movs")
-            || m.starts_with("scas")
-            || m.starts_with("cmps");
+        let reads_rsi = matches!(stem, "movs" | "lods" | "cmps" | "outs");
+        let accesses_rdi = matches!(stem, "stos" | "movs" | "scas" | "cmps" | "ins");
+        if ops
+            .iter()
+            .any(|arg| x86_is_memory(arg) && !matches!(x86_addr(st, arg), Addr::At(..)))
+        {
+            fail("untracked explicit string address".to_owned());
+        }
         if reads_rsi && !matches!(x86_addr(st, "(%rsi)"), Addr::At(..)) {
             fail(
                 "string source address `(%rsi)` does not resolve to a fixed tracked pointer"
@@ -1236,19 +1268,13 @@ fn x86_check_fixed_insn(
         || x86_suffix_width(m, "pop").is_some()
         || matches!(
             m,
-            "push"
-                | "pop"
-                | "pushf"
-                | "pushfq"
-                | "popf"
-                | "popfq"
-                | "leave"
-                | "leaveq"
-                | "enter"
-                | "enterq"
+            "push" | "pop" | "pushf" | "pushfq" | "popf" | "popfq" | "leave" | "leaveq"
         );
     if is_stack_op {
         *mem_ops = mem_ops.saturating_add(1);
+        if matches!(m, "leave" | "leaveq") && st.sp_offset("%rbp").is_none() {
+            fail("leave with an untracked frame pointer".to_owned());
+        }
         if st.sp_offset(X86_SP).is_none() {
             fail("stack memory access with an untracked stack pointer".to_owned());
         }
@@ -1267,21 +1293,8 @@ fn x86_check_fixed_insn(
 
     // Control transfers: direct targets are code labels, not data memory accesses.
     if takes_code_target(Arch::X86_64, &insn.mnemonic) {
-        if let Some(through) = insn.operands.strip_prefix('*') {
-            let through = through.trim();
-            if x86_is_memory(through) {
-                *mem_ops = mem_ops.saturating_add(1);
-                if !matches!(x86_addr(st, through), Addr::At(..)) {
-                    fail(format!(
-                        "indirect branch/call memory operand `{through}` does not resolve to a fixed static/GOT address"
-                    ));
-                }
-            } else if branch_kind(Arch::X86_64, insn) == Some(BranchKind::IndirectJump) {
-                fail(
-                    "unresolved indirect jump prevents proving all memory accesses have fixed addresses"
-                        .to_owned(),
-                );
-            }
+        if insn.operands.starts_with('*') {
+            fail("indirect jump or call has an unverified control target".to_owned());
         }
         return;
     }
@@ -1308,23 +1321,40 @@ fn a64_check_fixed_insn(
     let m = base_mnemonic(&insn.mnemonic);
     let ops = split_operands(&insn.operands);
 
-    if branch_kind(Arch::Aarch64, insn) == Some(BranchKind::IndirectJump) {
-        fail(
-            "unresolved indirect jump prevents proving all memory accesses have fixed addresses"
-                .to_owned(),
-        );
+    if matches!(
+        branch_kind(Arch::Aarch64, insn),
+        Some(BranchKind::IndirectCall | BranchKind::IndirectJump)
+    ) {
+        fail("indirect jump or call has an unverified control target".to_owned());
         return;
     }
-
-    if m == "dc" && ops.first().copied() == Some("zva") {
+    if matches!(m, "dc" | "ic" | "at" | "tlbi" | "sys" | "sysl") {
         *mem_ops = mem_ops.saturating_add(1);
-        let addr_ok = ops
-            .get(1)
-            .and_then(|reg| a64_read(st, reg))
-            .is_some_and(|val| matches!(val, Val::Ptr(..)));
-        if !addr_ok {
-            fail("`dc zva` target address does not resolve to a tracked pointer".to_owned());
+        // Maintenance operands may select translation contexts, levels or
+        // cache lines. Entry pointers are not literal control values.
+        let constant = |r: &str| matches!(a64_read(st, r), Some(Val::Const(_)));
+        let fixed = match (m, ops.as_slice()) {
+            ("ic", ["iallu" | "ialluis"])
+            | ("tlbi", ["vmalle1" | "vmalle1is" | "alle2" | "alle3"]) => true,
+            ("dc" | "ic" | "at" | "tlbi", [_, reg]) => constant(reg),
+            ("sys", fields) | ("sysl", [_, fields @ ..]) => {
+                matches!(fields, [op1, crn, crm, op2, rest @ ..]
+                    if number(op1).is_some() && number(op2).is_some()
+                        && crn.strip_prefix('c').and_then(number).is_some()
+                        && crm.strip_prefix('c').and_then(number).is_some()
+                        && (rest.is_empty() || matches!(rest, [reg] if constant(reg))))
+            }
+            _ => false,
+        };
+        if !fixed {
+            fail(format!("unproven system maintenance operand in `{m}`"));
         }
+        return;
+    }
+    if !known_a64(m) {
+        fail(format!(
+            "unmodeled instruction or implicit address in `{m}`"
+        ));
         return;
     }
 
@@ -1343,12 +1373,85 @@ fn a64_check_fixed_insn(
 
     // PC-relative literal loads (e.g. `ldr x8, .LCPI0_0` or `ldr q0, 0x1040`)
     // have no `[` operand and always read a fixed PC-relative address.
-    if matches!(m, "ldr" | "ldrsw" | "prfm") && ops.len() == 2 {
+    if matches!(m, "ldr" | "ldrsw" | "prfm")
+        && matches!(ops.as_slice(), [_, literal] if a64_key(literal).is_none())
+    {
         *mem_ops = mem_ops.saturating_add(1);
+    } else if matches!(m, "prfm" | "prfum") {
+        fail("unproven prefetch address".to_owned());
     }
 }
 
+fn known_a64(m: &str) -> bool {
+    super::timing::opcodes(crate::policy::TimingProfile::ArmDit)
+        .binary_search(&m)
+        .is_ok()
+        || A64_MODELED_STORES.contains(&m)
+        || matches!(
+            m,
+            "prfm"
+                | "prfum"
+                | "udiv"
+                | "sdiv"
+                | "fdiv"
+                | "brk"
+                | "hlt"
+                | "udf"
+                | "b"
+                | "bl"
+                | "cbz"
+                | "cbnz"
+                | "tbz"
+                | "tbnz"
+                | "ldrsw"
+                | "ldursw"
+                | "ldarb"
+                | "ldarh"
+                | "ldar"
+                | "ldaxr"
+                | "ldxr"
+                | "ldpsw"
+                | "ldnp"
+        )
+        || m.strip_prefix("b.")
+            .or_else(|| m.strip_prefix("bc."))
+            .is_some_and(|cond| {
+                matches!(
+                    cond,
+                    "eq" | "ne"
+                        | "cs"
+                        | "hs"
+                        | "cc"
+                        | "lo"
+                        | "mi"
+                        | "pl"
+                        | "vs"
+                        | "vc"
+                        | "hi"
+                        | "ls"
+                        | "ge"
+                        | "lt"
+                        | "gt"
+                        | "le"
+                        | "al"
+                        | "nv"
+                )
+            })
+}
+
 // ---------------------------------------------------------------- x86-64
+
+fn string_op<'a>(m: &'a str, ops: &[&str]) -> Option<&'a str> {
+    if ops.iter().any(|op| op.starts_with("%xmm")) {
+        return None;
+    }
+    match m {
+        "movsd" => Some("movs"),
+        "cmpsd" => Some("cmps"),
+        "stosd" => Some("stos"),
+        _ => x86_stem(m, &["stos", "movs", "cmps", "scas", "lods", "ins", "outs"]),
+    }
+}
 
 /// The register a name belongs to, its width in bytes, and whether it is a
 /// high byte (`%ah`).
@@ -1546,7 +1649,7 @@ fn x86_forget_all(st: &mut State) {
 )]
 fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec<LogEntry>) {
     let m = base_mnemonic(&insn.mnemonic);
-    let repeated = insn.mnemonic.starts_with("rep");
+    let repeated = super::x86_repeat(&insn.mnemonic);
     // An AVX-512 mask (`{%k1}`, `{z}`) writes only some lanes.
     let masked = insn.operands.contains('{');
     let ops: Vec<&str> = split_operands(&insn.operands)
@@ -1593,12 +1696,8 @@ fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
     }
 
     // Other string instructions: `movs` and `ins` write at %rdi.
-    if ["movs", "cmps", "scas", "lods", "ins", "outs"]
-        .iter()
-        .any(|stem| x86_suffix_width(m, stem).is_some())
-        && !ops.iter().any(|op| op.starts_with("%xmm"))
-    {
-        if m.starts_with("movs") || m.starts_with("ins") {
+    if let Some(stem) = string_op(m, &ops) {
+        if matches!(stem, "movs" | "ins" | "stos") {
             st.store(x86_addr(st, "(%rdi)"), None, false, log);
         }
         for reg in ["%rdi", "%rsi", "%rcx", "%rax"] {

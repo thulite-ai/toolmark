@@ -108,6 +108,11 @@ pub fn field(key: &str, value: Value) -> (String, Value) {
     (key.to_owned(), value)
 }
 
+pub(crate) fn unsafe_text(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Appends a JSON-quoted string literal to `out`.
 pub fn push_string(out: &mut String, text: &str) {
     out.push('"');
@@ -118,7 +123,7 @@ pub fn push_string(out: &mut String, text: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            other if u32::from(other) < 0x20 => {
+            other if unsafe_text(other) => {
                 let _ = write!(out, "\\u{code:04x}", code = u32::from(other));
             }
             other => out.push(other),

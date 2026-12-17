@@ -56,6 +56,8 @@ pub struct OmittedChange {
 /// Structured comparison between two schema-1 JSON reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
+    /// Whether both input reports had complete inspection coverage.
+    pub complete: bool,
     /// Baseline report path or label.
     pub old_label: String,
     /// Candidate report path or label.
@@ -330,6 +332,10 @@ pub fn compare_json(
     }
 
     Ok(Comparison {
+        complete: old.incomplete.is_empty()
+            && new.incomplete.is_empty()
+            && old.exit_code < 2
+            && new.exit_code < 2,
         old_label: old_label.to_owned(),
         new_label: new_label.to_owned(),
         old_mode: old.mode,
@@ -369,32 +375,16 @@ impl Comparison {
     /// Renders a human-readable comparison report.
     #[must_use]
     pub fn render(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(out, "toolmark {} compare", env!("CARGO_PKG_VERSION"));
-        let _ = writeln!(
-            out,
-            "baseline:  {} (mode {}, target {}, verdict {}, exit {})",
-            self.old_label, self.old_mode, self.old_target, self.old_verdict, self.old_exit_code
-        );
-        let _ = writeln!(
-            out,
-            "candidate: {} (mode {}, target {}, verdict {}, exit {})",
-            self.new_label, self.new_mode, self.new_target, self.new_verdict, self.new_exit_code
-        );
-        if self.old_policy_sha256 != self.new_policy_sha256 {
-            let _ = writeln!(
-                out,
-                "note: policy sha256 changed ({} -> {})",
-                self.old_policy_sha256, self.new_policy_sha256
-            );
-        }
-
+        use crate::report::one_line;
+        let mut out = self.header();
         let _ = writeln!(out, "\nnewly failing rules ({}):", self.newly_failing.len());
         for item in &self.newly_failing {
             let _ = writeln!(
                 out,
                 "  REGRESSION: {}: {}: {}",
-                item.symbol, item.rule, item.summary
+                one_line(&item.symbol),
+                one_line(&item.rule),
+                one_line(&item.summary)
             );
         }
 
@@ -407,7 +397,10 @@ impl Comparison {
             let _ = writeln!(
                 out,
                 "  WIPE REGRESSION: {}: {}: {} -> {} bytes",
-                item.symbol, item.rule, item.old_bytes, item.new_bytes
+                one_line(&item.symbol),
+                one_line(&item.rule),
+                item.old_bytes,
+                item.new_bytes
             );
         }
 
@@ -417,7 +410,12 @@ impl Comparison {
             self.newly_omitted.len()
         );
         for item in &self.newly_omitted {
-            let _ = writeln!(out, "  OMITTED: {}: {}", item.symbol, item.detail);
+            let _ = writeln!(
+                out,
+                "  OMITTED: {}: {}",
+                one_line(&item.symbol),
+                one_line(&item.detail)
+            );
         }
 
         if !self.fixed.is_empty() {
@@ -426,7 +424,9 @@ impl Comparison {
                 let _ = writeln!(
                     out,
                     "  FIXED: {}: {}: {}",
-                    item.symbol, item.rule, item.summary
+                    one_line(&item.symbol),
+                    one_line(&item.rule),
+                    one_line(&item.summary)
                 );
             }
         }
@@ -441,7 +441,10 @@ impl Comparison {
             let _ = writeln!(
                 out,
                 "  {}: {} -> {} ({sign}{})",
-                item.symbol, item.old_insns, item.new_insns, item.delta
+                one_line(&item.symbol),
+                item.old_insns,
+                item.new_insns,
+                item.delta
             );
         }
 
@@ -463,14 +466,52 @@ impl Comparison {
         out
     }
 
+    fn header(&self) -> String {
+        use crate::report::one_line;
+        let mut out = String::new();
+        let _ = writeln!(out, "toolmark {} compare", env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(
+            out,
+            "baseline:  {} (mode {}, target {}, verdict {}, exit {})",
+            one_line(&self.old_label),
+            one_line(&self.old_mode),
+            one_line(&self.old_target),
+            one_line(&self.old_verdict),
+            self.old_exit_code
+        );
+        let _ = writeln!(
+            out,
+            "candidate: {} (mode {}, target {}, verdict {}, exit {})",
+            one_line(&self.new_label),
+            one_line(&self.new_mode),
+            one_line(&self.new_target),
+            one_line(&self.new_verdict),
+            self.new_exit_code
+        );
+        if self.old_policy_sha256 != self.new_policy_sha256 {
+            let _ = writeln!(
+                out,
+                "note: policy sha256 changed ({} -> {})",
+                one_line(&self.old_policy_sha256),
+                one_line(&self.new_policy_sha256)
+            );
+        }
+
+        out
+    }
+
     /// Renders a structured JSON diff.
     #[must_use]
+    pub fn render_json(&self) -> String {
+        self.details().render()
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the comparison JSON schema reads best as one object literal"
     )]
-    pub fn render_json(&self) -> String {
-        let doc = Json::Obj(vec![
+    pub(crate) fn details(&self) -> Json {
+        Json::Obj(vec![
             field("schema_version", Json::Uint(1)),
             field("tool", Json::str("toolmark")),
             field("tool_version", Json::str(env!("CARGO_PKG_VERSION"))),
@@ -575,7 +616,6 @@ impl Comparison {
                         .collect(),
                 ),
             ),
-        ]);
-        doc.render()
+        ])
     }
 }

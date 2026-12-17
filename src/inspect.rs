@@ -174,17 +174,7 @@ fn apply(report: &mut Report, format: Format, candidates: &[Candidate], selected
                     }
                 }
             }
-            results.push((
-                SymbolReport {
-                    entry: entry_text(rule),
-                    shown,
-                    raw: candidate.raw.clone(),
-                    place: body.place.clone(),
-                    instruction_count: body.insns.len(),
-                    checks: outcome.checks,
-                },
-                outcome.findings,
-            ));
+            results.push((shown, outcome));
         }
         let before = verified.len();
         verified.extend(next.into_iter().filter_map(|(name, ok)| ok.then_some(name)));
@@ -193,9 +183,23 @@ fn apply(report: &mut Report, format: Format, candidates: &[Candidate], selected
                 .iter()
                 .any(|s| !s.rule.wipe_calls.is_empty() || s.rule.require_call_in_loop.is_some())
         {
-            for (symbol, findings) in results {
-                report.symbols.push(symbol);
-                report.failures.extend(findings);
+            for (item, (shown, outcome)) in selected.iter().zip(results) {
+                if outcome.incomplete {
+                    report.errors.push(format!(
+                        "{shown}: data-flow analysis exceeded its step limit"
+                    ));
+                }
+                report.symbols.push(SymbolReport {
+                    entry: entry_text(item.rule),
+                    shown,
+                    raw: item.candidate.raw.clone(),
+                    place: item.body.place.clone(),
+                    instruction_count: item.body.insns.len(),
+                    body: item.body.clone(),
+                    timing_profile: item.rule.timing_profile,
+                    checks: outcome.checks,
+                });
+                report.failures.extend(outcome.findings);
             }
             break;
         }
@@ -240,7 +244,9 @@ fn new_report(
 
 fn target_arch(target: &str) -> Result<Arch, String> {
     Arch::from_triple(target).ok_or_else(|| {
-        format!("unsupported target `{target}`: the rules cover x86_64 and aarch64 targets")
+        format!(
+            "unsupported target `{target}`: the rules cover x86_64, aarch64 and riscv64 targets"
+        )
     })
 }
 
@@ -376,15 +382,40 @@ pub fn inspect_linked_with_options(
     objdump_path: Option<&Path>,
     source_lines: bool,
 ) -> Result<Report, String> {
-    let shown_path = artifact.display().to_string();
+    let (input, kind) = read_artifact(artifact)?;
+    inspect_artifact(
+        policy,
+        policy_path,
+        target,
+        artifact,
+        objdump_path,
+        source_lines,
+        (input, kind),
+    )
+}
+
+pub(crate) fn read_artifact(artifact: &Path) -> Result<(Input, InputKind), String> {
+    let path = artifact.display().to_string();
     let bytes = std::fs::read(artifact)
-        .map_err(|error| format!("cannot read the artifact {shown_path}: {error}"))?;
-    let mut input_kind = InputKind::from_artifact_bytes(&bytes);
-    let input = Input {
-        path: shown_path,
-        sha256: sha256::hex_digest(&bytes),
-    };
-    drop(bytes);
+        .map_err(|error| format!("cannot read the artifact {path}: {error}"))?;
+    Ok((
+        Input {
+            path,
+            sha256: sha256::hex_digest(&bytes),
+        },
+        InputKind::from_artifact_bytes(&bytes),
+    ))
+}
+
+pub(crate) fn inspect_artifact(
+    policy: &Policy,
+    policy_path: &str,
+    target: Option<&str>,
+    artifact: &Path,
+    objdump_path: Option<&Path>,
+    source_lines: bool,
+    (input, mut input_kind): (Input, InputKind),
+) -> Result<Report, String> {
     let objdump = objdump::find(objdump_path)?;
     let version = objdump::version(&objdump)?;
     if version.to_ascii_lowercase().contains("replay") {
@@ -521,7 +552,7 @@ pub fn inspect_linked_text_with_kind(
     let table = objdump::parse_symbol_table(symbols)?;
     let mut kinds = table.formats.iter().map(|name| {
         objdump::classify_format(name)
-            .ok_or_else(|| format!("unsupported file format `{name}`: the gate reads 64-bit ELF and Mach-O for x86_64 and aarch64"))
+            .ok_or_else(|| format!("unsupported file format `{name}`: the gate reads 64-bit ELF and Mach-O for x86_64, aarch64 and riscv64"))
     });
     let (file_arch, format) = kinds
         .next()

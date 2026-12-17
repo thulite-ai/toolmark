@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! `cargo toolmark`: the same program as `toolmark`, started by Cargo.
 //!
 //! Cargo runs `cargo-toolmark toolmark <args>`, so the first argument is

@@ -159,7 +159,12 @@ pub fn render_text(report: &Report) -> String {
         } else {
             String::new()
         };
-        let _ = writeln!(out, "  {:<22}  {:<34}  {status}", sym.shown, detail);
+        let _ = writeln!(
+            out,
+            "  {:<22}  {:<34}  {status}",
+            crate::report::one_line(&sym.shown),
+            crate::report::one_line(&detail)
+        );
     }
     let _ = writeln!(out, "\n--- full --explain-wipe report ---\n");
     out.push_str(&report.render_with_explain(true));

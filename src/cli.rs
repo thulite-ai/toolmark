@@ -8,7 +8,7 @@ use crate::demo;
 use crate::inspect;
 use crate::model::Mode;
 use crate::policy::Policy;
-use crate::report::{self, Report};
+use crate::report::{self, Evidence, Report, one_line};
 
 /// How the report is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,7 @@ MODES / COMMANDS:
               (cargo rustc --release -- --emit=asm -C codegen-units=1).
               Automatically correlates .file/.loc source lines when present.
               A pass is a pre-LTO claim.
+    check     Alias for asm. Both inspection modes issue check receipts.
     linked    Disassemble an executable, shared library, static archive or
               object file with llvm-objdump. Reports exact input_kind so a
               relocatable object or archive never over-claims final linking.
@@ -76,6 +77,7 @@ OPTIONS:
     --source-lines      With linked: invoke llvm-objdump --line-numbers to
                         attach debug source file:line locations to findings
     --report <file>     Also write the report to this file
+    --html <file>       Write an interactive offline inspection report
     --evidence <file>   Write a thulite-evidence-v1 JSON envelope to this file
     --format <text|json|sarif>
                         Report format (default: text). json is schema 1;
@@ -109,6 +111,7 @@ struct Options {
     objdump: Option<PathBuf>,
     report: Option<PathBuf>,
     evidence: Option<PathBuf>,
+    html: Option<PathBuf>,
     format: OutputFormat,
     explain_wipe: bool,
     source_lines: bool,
@@ -132,6 +135,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     let mut objdump = None;
     let mut report = None;
     let mut evidence = None;
+    let mut html = None;
     let mut format = None;
     let mut json = false;
     let mut explain_wipe = false;
@@ -144,7 +148,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         if only_inputs || !arg.starts_with('-') || arg == "-" {
             if command.is_none() && !only_inputs {
                 command = Some(match arg.as_str() {
-                    "asm" => Command::Inspect(Mode::Asm),
+                    "asm" | "check" => Command::Inspect(Mode::Asm),
                     "linked" => Command::Inspect(Mode::Linked),
                     "compare" => Command::Compare,
                     "demo" => Command::Demo,
@@ -183,6 +187,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             "--target" => target = Some(value("--target")?),
             "--objdump" => objdump = Some(PathBuf::from(value("--objdump")?)),
             "--report" => report = Some(PathBuf::from(value("--report")?)),
+            "--html" => html = Some(PathBuf::from(value("--html")?)),
             "--evidence" => evidence = Some(PathBuf::from(value("--evidence")?)),
             "--explain-wipe" => explain_wipe = true,
             "--source-lines" => source_lines = true,
@@ -267,13 +272,13 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             if policy.is_some()
                 || target.is_some()
                 || objdump.is_some()
-                || evidence.is_some()
+                || html.is_some()
                 || explain_wipe
                 || source_lines
                 || compiler_provenance.is_some()
             {
                 return Err(
-                    "`compare` accepts only `--format <text|json>`, `--json`, and `--report`"
+                    "`compare` accepts only `--format <text|json>`, `--json`, `--report`, and `--evidence`"
                         .to_owned(),
                 );
             }
@@ -297,6 +302,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         objdump,
         report,
         evidence,
+        html,
         format,
         explain_wipe,
         source_lines,
@@ -305,10 +311,13 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     }))
 }
 
-fn inspect(mode: Mode, options: &Options) -> Result<Report, String> {
+fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Report, String> {
     let policy_path = options.policy.display().to_string();
     let bytes = std::fs::read(&options.policy)
         .map_err(|error| format!("cannot read the policy {policy_path}: {error}"))?;
+    if options.evidence.is_some() {
+        receipt.bind("policy", &policy_path, &bytes);
+    }
     let policy = Policy::parse(&bytes)
         .map_err(|error| format!("malformed policy {policy_path}: {error}"))?;
     match mode {
@@ -317,6 +326,9 @@ fn inspect(mode: Mode, options: &Options) -> Result<Report, String> {
             for path in &options.inputs {
                 let bytes = std::fs::read(path)
                     .map_err(|error| format!("cannot read the assembly file {path}: {error}"))?;
+                if options.evidence.is_some() {
+                    receipt.bind("assembly", path, &bytes);
+                }
                 files.push((path.clone(), bytes));
             }
             let target = options.target.as_deref().unwrap_or_default();
@@ -324,185 +336,148 @@ fn inspect(mode: Mode, options: &Options) -> Result<Report, String> {
         }
         Mode::Linked => {
             let artifact = options.inputs.first().map_or(Path::new(""), Path::new);
-            inspect::inspect_linked_with_options(
+            let info = inspect::read_artifact(artifact)?;
+            receipt.subject("binary", &info.0.path, &info.0.sha256);
+            inspect::inspect_artifact(
                 &policy,
                 &policy_path,
                 options.target.as_deref(),
                 artifact,
                 options.objdump.as_deref(),
                 options.source_lines,
+                info,
             )
         }
     }
 }
 
-#[allow(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "this is the command-line entry point"
-)]
-fn run_compare(options: &Options) -> ExitCode {
-    let old_path = options.inputs.first().map_or("", String::as_str);
-    let new_path = options.inputs.get(1).map_or("", String::as_str);
-    let old_text = match std::fs::read_to_string(old_path) {
-        Ok(text) => text,
-        Err(error) => {
-            eprintln!("INSPECTION ERROR: cannot read baseline report {old_path}: {error}");
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
+fn compare_reports(options: &Options, receipt: &mut Evidence) -> Result<String, String> {
+    let old = options.inputs.first().map_or("", String::as_str);
+    let new = options.inputs.get(1).map_or("", String::as_str);
+    let mut read = |role: &str, path: &str| {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("cannot read {role} report {path}: {e}"))?;
+        if options.evidence.is_some() {
+            receipt.bind(&format!("{role}_report"), path, &bytes);
         }
+        String::from_utf8(bytes).map_err(|_| format!("{path}: invalid UTF-8 report"))
     };
-    let new_text = match std::fs::read_to_string(new_path) {
-        Ok(text) => text,
-        Err(error) => {
-            eprintln!("INSPECTION ERROR: cannot read candidate report {new_path}: {error}");
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
-        }
-    };
-    let diff = match compare::compare_json(old_path, &old_text, new_path, &new_text) {
-        Ok(diff) => diff,
-        Err(message) => {
-            eprintln!("INSPECTION ERROR: {message}");
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
-        }
-    };
-    let text = match options.format {
-        OutputFormat::Json => diff.render_json(),
-        OutputFormat::Text | OutputFormat::Sarif => diff.render(),
-    };
-    print!("{text}");
-    if let Some(path) = &options.report
-        && let Err(error) = std::fs::write(path, &text)
-    {
-        eprintln!(
-            "INSPECTION ERROR: cannot write the report to {}: {error}",
-            path.display()
+    let diff = compare::compare_json(old, &read("baseline", old)?, new, &read("candidate", new)?)?;
+    receipt.complete = diff.complete;
+    receipt.exit_code = diff.exit_code();
+    if options.evidence.is_some() {
+        receipt.details = diff.details();
+        receipt.claims.push(
+            if diff.has_regressions() {
+                "comparison detected regressions"
+            } else {
+                "no regressions detected in the supplied reports"
+            }
+            .to_owned(),
         );
-        return ExitCode::from(EXIT_INSPECTION_ERROR);
+        receipt.non_claims.push(
+            "comparison does not inspect the original artifacts or authenticate either report"
+                .to_owned(),
+        );
     }
-    ExitCode::from(diff.exit_code())
+    Ok(match options.format {
+        OutputFormat::Json => diff.render_json(),
+        _ => diff.render(),
+    })
 }
 
-#[allow(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "this is the command-line entry point"
-)]
-fn run_demo(options: &Options) -> ExitCode {
-    let mut report = match demo::run_report() {
-        Ok(report) => report,
-        Err(message) => {
-            eprintln!("INSPECTION ERROR: {message}");
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
-        }
+fn write_output(path: &Path, role: &str, text: &str, receipt: &mut Evidence) -> Result<(), String> {
+    let name = path.display().to_string();
+    std::fs::write(path, text)
+        .map_err(|error| format!("cannot write the {role} to {name}: {error}"))?;
+    receipt.bind(role, &name, text.as_bytes());
+    Ok(())
+}
+
+fn execute(options: &Options, receipt: &mut Evidence) -> Result<String, String> {
+    let mut report = match options.command {
+        Command::Compare => return compare_reports(options, receipt),
+        Command::Demo => demo::run_report()?,
+        Command::Inspect(mode) => inspect(mode, options, receipt)?,
     };
     report
         .caller_supplied_provenance
         .clone_from(&options.compiler_provenance);
-    let text = match options.format {
-        OutputFormat::Text => demo::render_text(&report),
+    if options.evidence.is_some() {
+        *receipt = report.evidence();
+    }
+    receipt.exit_code = if options.command == Command::Demo {
+        receipt.command = "demo";
+        0
+    } else {
+        report.verdict().exit_code()
+    };
+    if let Some(path) = &options.html {
+        write_output(path, "html", &report.render_html(), receipt)?;
+    }
+    Ok(match options.format {
+        OutputFormat::Text if options.command == Command::Demo => demo::render_text(&report),
+        OutputFormat::Text => report.render_with_explain(options.explain_wipe),
         OutputFormat::Json => report.render_json(),
         OutputFormat::Sarif => report.render_sarif(),
-    };
-    print!("{text}");
-    if let Some(path) = &options.report
-        && let Err(error) = std::fs::write(path, &text)
-    {
-        eprintln!(
-            "INSPECTION ERROR: cannot write the report to {}: {error}",
-            path.display()
-        );
-        return ExitCode::from(EXIT_INSPECTION_ERROR);
-    }
-    if let Some(path) = &options.evidence
-        && let Err(error) = std::fs::write(path, report.render_evidence())
-    {
-        eprintln!(
-            "INSPECTION ERROR: cannot write the evidence envelope to {}: {error}",
-            path.display()
-        );
-        return ExitCode::from(EXIT_INSPECTION_ERROR);
-    }
-    ExitCode::SUCCESS
+    })
 }
 
 /// Runs the program on `args` (without the program name) and returns its
 /// exit code. `program` is the name to show in messages.
 #[must_use = "the exit code says how the run ended"]
-#[allow(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "this is the command-line entry point"
-)]
 pub fn run(program: &str, args: &[String]) -> ExitCode {
-    let options = match parse(program, args) {
+    let program = one_line(program);
+    let options = match parse(&program, args) {
         Ok(Parsed::Print(text)) => {
             print!("{text}");
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Run(options)) => options,
         Err(message) => {
-            eprintln!("INSPECTION ERROR: {message}");
+            eprintln!("INSPECTION ERROR: {}", one_line(&message));
             eprintln!(
                 "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
             );
             return ExitCode::from(EXIT_INSPECTION_ERROR);
         }
     };
-    let mode = match options.command {
-        Command::Inspect(mode) => mode,
-        Command::Compare => return run_compare(&options),
-        Command::Demo => return run_demo(&options),
-    };
-    let mut report = match inspect(mode, &options) {
-        Ok(report) => report,
+    let mut receipt = Evidence::new(match options.command {
+        Command::Compare => "compare",
+        Command::Demo => "demo",
+        Command::Inspect(_) => "check",
+    });
+    let text = match execute(&options, &mut receipt) {
+        Ok(text) => Some(text),
         Err(message) => {
-            if options.format == OutputFormat::Sarif {
-                let sarif = report::render_sarif_error(&message);
-                print!("{sarif}");
-                if let Some(path) = &options.report {
-                    let _ = std::fs::write(path, &sarif);
-                }
-            }
-            if let Some(path) = &options.evidence {
-                let env =
-                    report::render_evidence_error(&options.policy.display().to_string(), &message);
-                let _ = std::fs::write(path, env);
-            }
-            eprintln!("INSPECTION ERROR: {message}");
+            receipt.error(&message);
+            eprintln!("INSPECTION ERROR: {}", one_line(&message));
             eprintln!(
                 "result: INSPECTION ERROR: the inspection could not be carried out. No pass is claimed. (exit {EXIT_INSPECTION_ERROR})"
             );
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
+            (options.format == OutputFormat::Sarif).then(|| report::render_sarif_error(&message))
         }
     };
-    report
-        .caller_supplied_provenance
-        .clone_from(&options.compiler_provenance);
-    let text = match options.format {
-        OutputFormat::Text => report.render_with_explain(options.explain_wipe),
-        OutputFormat::Json => report.render_json(),
-        OutputFormat::Sarif => report.render_sarif(),
-    };
-    print!("{text}");
-    if let Some(path) = &options.report
-        && let Err(error) = std::fs::write(path, &text)
-    {
-        eprintln!(
-            "INSPECTION ERROR: cannot write the report to {}: {error}",
-            path.display()
-        );
-        return ExitCode::from(EXIT_INSPECTION_ERROR);
+    if let Some(text) = text {
+        print!("{text}");
+        if let Some(path) = &options.report
+            && let Err(message) = write_output(path, "report", &text, &mut receipt)
+        {
+            receipt.error(&message);
+            eprintln!("INSPECTION ERROR: {}", one_line(&message));
+        }
     }
+    let exit = receipt.exit_code;
     if let Some(path) = &options.evidence
-        && let Err(error) = std::fs::write(path, report.render_evidence())
+        && let Err(error) = std::fs::write(path, receipt.render())
     {
         eprintln!(
             "INSPECTION ERROR: cannot write the evidence envelope to {}: {error}",
-            path.display()
+            one_line(&path.display().to_string())
         );
         return ExitCode::from(EXIT_INSPECTION_ERROR);
     }
-    ExitCode::from(report.verdict().exit_code())
+    ExitCode::from(exit)
 }
 
 #[cfg(test)]

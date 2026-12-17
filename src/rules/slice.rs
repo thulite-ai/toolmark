@@ -15,6 +15,7 @@ fn reads_input(arch: Arch, insn: &Insn) -> bool {
                     .iter()
                     .any(|arg| arg.contains('(') && !arg.contains("%rsp") && !arg.contains("%rbp"))
         }
+        Arch::Riscv64 => false,
         Arch::Aarch64 => op.starts_with("ld") && !insn.operands.contains("[sp"),
     }
 }
@@ -22,10 +23,11 @@ fn reads_input(arch: Arch, insn: &Insn) -> bool {
 // For the usual two-slice ABI, length is in the second and fourth
 // argument registers. Only recognize equality and empty-length guards.
 fn guard(arch: Arch, branch: &Insn, prev: Option<&Insn>) -> Option<bool> {
-    let op = branch.mnemonic.as_str();
+    let op = base_mnemonic(&branch.mnemonic);
     let (a, b) = match arch {
         Arch::X86_64 => ("%rsi", "%rcx"),
         Arch::Aarch64 => ("x1", "x3"),
+        Arch::Riscv64 => return None,
     };
     let length = |reg: &str| reg == a || reg == b;
     if arch == Arch::Aarch64 && matches!(op, "cbz" | "cbnz") {
@@ -42,7 +44,7 @@ fn guard(arch: Arch, branch: &Insn, prev: Option<&Insn>) -> Option<bool> {
     let [lhs, rhs] = ops.as_slice() else {
         return None;
     };
-    match prev.mnemonic.as_str() {
+    match base_mnemonic(&prev.mnemonic) {
         "cmp" | "cmpq" if length(lhs) && length(rhs) && lhs != rhs => Some(true),
         "cmp" | "cmpq" if (*lhs == "$0" && length(rhs)) || (length(lhs) && *rhs == "#0") => {
             Some(false)
@@ -54,7 +56,7 @@ fn guard(arch: Arch, branch: &Insn, prev: Option<&Insn>) -> Option<bool> {
 
 fn counter_test(arch: Arch, insn: &Insn) -> bool {
     let ops = split_operands(&insn.operands);
-    match (arch, insn.mnemonic.as_str(), ops.as_slice()) {
+    match (arch, base_mnemonic(&insn.mnemonic), ops.as_slice()) {
         (Arch::X86_64, "cmpq" | "cmp", [a, b]) => {
             (matches!(*a, "%rsi" | "%rcx") || matches!(*b, "%rsi" | "%rcx"))
                 && a.starts_with("%r")
