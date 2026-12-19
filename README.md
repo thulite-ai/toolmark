@@ -4,6 +4,8 @@ Four stores clear a buffer. A later write puts eight bytes back in doubt. Toolma
 
 [Download v0.3.1](https://github.com/thulite-ai/toolmark/releases/tag/v0.3.1) · [crates.io](https://crates.io/crates/toolmark) · Linux x86-64 · macOS arm64 and x86-64
 
+**In this checkout · 0.3.2 candidate** · [Follow a byte to its recorded stores](#follow-a-byte-to-its-recorded-stores). The download above is the last published version.
+
 ## First run
 
 Run this in the [v0.3.1 source tree](https://github.com/thulite-ai/toolmark/tree/v0.3.1) with Rust installed.
@@ -30,7 +32,7 @@ Use `toolmark demo --explain-wipe` for byte coverage in the terminal.
 
 ## Follow a byte to its recorded stores
 
-In a development checkout, use the **First run** command to generate the demo HTML and select offset 0 in `demo_overwrite_wipe`. Follow the overwrite link to the instruction table. Compare offset 8 or select the same byte in the stack-copy example.
+In the 0.3.2 source tree, use the **First run** command here to generate the demo HTML and select offset 0 in `demo_overwrite_wipe`. Follow the overwrite link to the instruction table. Compare offset 8 or select the same byte in the stack-copy example.
 
 The view links only stores with recorded intervals for the selected target and an unambiguous instruction row. Straight-line listings show the latest recorded store first. Branches show possible sites without assuming a unique last write. Untracked writes, alias effects and calls may have no exact link. The original coverage result remains authoritative.
 
