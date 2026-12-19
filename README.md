@@ -1,18 +1,30 @@
 <h1 align="center"><img src="docs/assets/readme-hero-toolmark-1600x500.png" alt="toolmark: check the machine code, not the hope" width="800"></h1>
 
+Four stores clear a buffer. A later write puts eight bytes back in doubt. Toolmark checks which bytes are still provably zero when the function returns.
+
+[Download v0.3.1](https://github.com/thulite-ai/toolmark/releases/tag/v0.3.1) · [crates.io](https://crates.io/crates/toolmark) · Linux x86-64 · macOS arm64 and x86-64
+
+## First run
+
+Run this in the [v0.3.1 source tree](https://github.com/thulite-ai/toolmark/tree/v0.3.1) with Rust installed.
+
+```sh
+cargo run --release --locked --offline -- demo --html demo.html
+```
+
+**Expected exit 0.** Open `demo.html` and select `demo_overwrite_wipe`. Only 24 of 32 bytes are proven zero. The demo catches four of its five test cases. It needs no LLVM installation.
+
+For a real check, exit 1 means a rule failed. Exit 2 means inspection could not finish. The results apply to the selected rules and symbols.
+
+![toolmark demo showing byte-counted wipe verification and secret-indexed S-box detection](docs/assets/terminal-toolmark.png)
+
+## Inspect the report
+
 Zero-dependency constant-time, fixed-address, timing-profile, and byte-counted
 wipe verification gate for compiler-emitted assembly (`asm`) **and** linked
 binaries (`linked`), from one policy file (`toolmark.toml`).
 
-![toolmark demo showing byte-counted wipe verification and secret-indexed S-box detection](docs/assets/terminal-toolmark.png)
-
-Try it immediately with zero LLVM installed:
-
-```sh
-cargo run -- demo                  # concise 5-case summary table
-toolmark demo --explain-wipe       # full byte-coverage maps and findings
-toolmark demo --html demo.html     # interactive offline Vein HTML report
-```
+Use `toolmark demo --explain-wipe` for byte coverage in the terminal.
 
 ![toolmark offline interactive HTML report with byte-coverage maps and control-flow graphs](docs/assets/toolmark-report.png)
 
