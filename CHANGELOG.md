@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 · Unreleased
+## 0.3.2 · 2026-12-19
 
 Select a byte in a wipe report and follow links to the recorded stores. Ambiguous control flow shows possible sites, with no claim that a single write ran last.
 

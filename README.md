@@ -2,13 +2,13 @@
 
 Four stores clear a buffer. A later write puts eight bytes back in doubt. Toolmark checks which bytes are still provably zero when the function returns.
 
-[Download v0.3.1](https://github.com/thulite-ai/toolmark/releases/tag/v0.3.1) · [crates.io](https://crates.io/crates/toolmark) · Linux x86-64 · macOS arm64 and x86-64
+[Download v0.3.2](https://github.com/thulite-ai/toolmark/releases/tag/v0.3.2) · [crates.io](https://crates.io/crates/toolmark) · Linux x86-64 · macOS arm64 and x86-64
 
-**In this checkout · 0.3.2 candidate** · [Follow a byte to its recorded stores](#follow-a-byte-to-its-recorded-stores). The download above is the last published version.
+**New in 0.3.2** · [Follow a byte to its recorded stores](#follow-a-byte-to-its-recorded-stores)
 
 ## First run
 
-Run this in the [v0.3.1 source tree](https://github.com/thulite-ai/toolmark/tree/v0.3.1) with Rust installed.
+Run this in the [v0.3.2 source tree](https://github.com/thulite-ai/toolmark/tree/v0.3.2) with Rust installed.
 
 ```sh
 cargo run --release --locked --offline -- demo --html demo.html
