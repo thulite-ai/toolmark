@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/readme-hero-toolmark-1600x500.png" alt="toolmark: check the machine code, not the hope" width="800"></h1>
+<h1 align="center"><img src="docs/assets/first-run.svg" alt="toolmark · Which bytes stayed zero? Bytes proven zero in the caller buffer across four examples. Direct 32, stack copy 0, overlap 16, overwrite 24." width="900"></h1>
 
 Four stores clear a buffer. A later write puts eight bytes back in doubt. Toolmark checks which bytes are still provably zero when the function returns.
 
@@ -28,7 +28,7 @@ Use `toolmark demo --explain-wipe` for byte coverage in the terminal.
 
 ![toolmark offline interactive HTML report with byte-coverage maps and control-flow graphs](docs/assets/toolmark-report.png)
 
-## Four broken wipes operation-counting misses
+## Three wipe failures that counting stores misses
 
 Counting zeroing stores (`min_wipe_ops = 4`) passes all four functions below.
 `min_wipe_bytes = 32` (`wipe_target = "arg0"`) tracks exact byte intervals on
