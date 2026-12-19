@@ -61,7 +61,7 @@ fn both(target: &str, policy: &str) -> [Run; 2] {
 #[test]
 fn floors_that_hold() {
     for target in TARGETS {
-        for run in both(target, "fixtures/pq/floors.toml") {
+        for run in both(target, "tests/policies/floors.toml") {
             run.expect_exit(0)
                 .expect_text("checked (")
                 .expect_text(", 4 symbols)")
@@ -84,7 +84,7 @@ fn floors_that_hold() {
 #[test]
 fn floors_that_fail() {
     for target in TARGETS {
-        for run in both(target, "fixtures/pq/floor-regressions.toml") {
+        for run in both(target, "tests/policies/floor-regressions.toml") {
             run.expect_exit(1)
                 .expect_text("RULE FAILURE: floor_stack_wipe: min_wipe_bytes")
                 .expect_text("RULE FAILURE: floor_second_arg_wipe: min_wipe_bytes")

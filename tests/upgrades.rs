@@ -121,7 +121,7 @@ fn sbox_and_range_captures_both_arches_and_modes() {
         gate(&[
             "asm",
             "--policy",
-            "fixtures/pq/sbox.toml",
+            "tests/policies/sbox.toml",
             "--target",
             target,
             "--explain-wipe",
@@ -137,7 +137,7 @@ fn sbox_and_range_captures_both_arches_and_modes() {
             &[
                 "linked",
                 "--policy",
-                "fixtures/pq/sbox.toml",
+                "tests/policies/sbox.toml",
                 "--target",
                 target,
                 "--objdump",
@@ -155,7 +155,7 @@ fn sbox_and_range_captures_both_arches_and_modes() {
         gate(&[
             "asm",
             "--policy",
-            "fixtures/pq/sbox-regressions.toml",
+            "tests/policies/sbox-regressions.toml",
             "--target",
             target,
             "--explain-wipe",
@@ -172,7 +172,7 @@ fn sbox_and_range_captures_both_arches_and_modes() {
             &[
                 "linked",
                 "--policy",
-                "fixtures/pq/sbox-regressions.toml",
+                "tests/policies/sbox-regressions.toml",
                 "--target",
                 target,
                 "--objdump",

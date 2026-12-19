@@ -18,7 +18,12 @@ description = "Check named functions in compiler-emitted assembly and in the fin
 readme = "README.md"
 keywords = ["constant-time", "cryptography", "lto", "disassembly", "ci"]
 categories = ["command-line-utilities", "cryptography", "development-tools"]
-exclude = ["/fixtures", "/examples", "/scripts", "/.github", "/docs/assets"]
+# These three integration targets build independent consumer workspaces.
+# Run them in the source checkout. Captured examples remain self-contained.
+exclude = [
+    "/fixtures", "/examples", "/scripts", "/.github", "/docs/assets",
+    "/tests/live_linked.rs", "/tests/pq.rs", "/tests/subtle_demo.rs",
+]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }.tar.gz"
