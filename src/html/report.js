@@ -1,5 +1,15 @@
 "use strict";
 for (const group of document.querySelectorAll(".ranges")) {
+    const symbol = group.closest(".sym-card");
+    const writes = group.dataset.writes.split(",").filter(Boolean).map(item => {
+        const [id, lo, hi, zero] = item.split(":");
+        return { row: document.getElementById(symbol.id + "i" + id), lo: BigInt(lo), hi: BigInt(hi), zero: zero === "1" };
+    });
+    function resetSelection() {
+        for (const row of symbol.querySelectorAll(".byte-site")) row.classList.remove("byte-site");
+        for (const cell of symbol.querySelectorAll('.bytes [aria-pressed="true"]')) cell.removeAttribute("aria-pressed");
+        for (const output of symbol.querySelectorAll(".range output")) output.textContent = "Select a byte to see its status and recorded stores.";
+    }
     const spans = group.dataset.zero.split(",").filter(Boolean).map(pair => pair.split(":").map(BigInt));
     for (const range of group.querySelectorAll(".range")) {
         const lo = BigInt(range.dataset.start), hi = BigInt(range.dataset.end);
@@ -7,6 +17,7 @@ for (const group of document.querySelectorAll(".ranges")) {
         const input = range.querySelector("input");
         let start = lo;
         function show(offset) {
+            resetSelection();
             start = offset < lo ? lo : offset >= hi ? start : offset;
             input.value = String(start);
             grid.replaceChildren();
@@ -30,7 +41,27 @@ for (const group of document.querySelectorAll(".ranges")) {
             input.onchange = () => show(/^-?\d{1,20}$/.test(input.value) ? BigInt(input.value) : start);
         }
         grid.onclick = event => {
-            if (event.target.matches("button")) status.textContent = event.target.title;
+            const cell = event.target.closest("button[data-offset]");
+            if (!cell) return;
+            resetSelection();
+            cell.setAttribute("aria-pressed", "true");
+            const byte = BigInt(cell.dataset.offset);
+            const sites = writes.filter(w => w.row && w.lo <= byte && byte < w.hi);
+            status.textContent = cell.title + " · ";
+            if (!sites.length) {
+                status.append("No recorded store with an exact interval for this target.");
+                return;
+            }
+            const linear = group.dataset.linear === "1";
+            status.append(linear ? "Last recorded store first" : "Recorded sites across paths. No unique last write assumed.");
+            for (const site of sites.reverse()) {
+                const link = document.createElement("a");
+                link.href = "#" + site.row.id;
+                link.textContent = (site.zero ? "Zero store" : "Overwrite") + " [" + site.lo + ", " + site.hi + ") · " +
+                    site.row.cells[0].textContent + " · " + site.row.querySelector("code").textContent;
+                site.row.classList.add("byte-site");
+                status.append(link);
+            }
         };
     }
 }

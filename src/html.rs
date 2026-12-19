@@ -2,6 +2,7 @@
 //! escaped text nodes. IDs, fragment links, graph coordinates and heatmap
 //! attributes are numeric.
 mod graph;
+mod writes;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -344,7 +345,8 @@ fn symbol(
             out.push_str("</ul>");
         }
         if let Some(cov) = &check.wipe_coverage {
-            heatmap(out, cov);
+            let index = writes::index(sym, arch, &check.observed, &cov.target);
+            heatmap(out, cov, &index);
         }
     }
 
@@ -474,7 +476,7 @@ fn symbol(
 
 // Each view renders only 64 bytes. Even very large sparse ranges keep
 // exact signed offsets and do not expand into an unbounded document.
-fn heatmap(out: &mut String, cov: &WipeCoverage) {
+fn heatmap(out: &mut String, cov: &WipeCoverage, index: &str) {
     let _ = write!(
         out,
         r#"<div class="heatmap"><h3>Wipe coverage · {}</h3><p class="heatmap-meta"><span class="good">■ Proven zero</span> · <span class="bad">■ Unproven</span> · {} bytes proven</p>"#,
@@ -501,7 +503,7 @@ fn heatmap(out: &mut String, cov: &WipeCoverage) {
         .map(|(a, b)| format!("{a}:{b}"))
         .collect::<Vec<_>>()
         .join(",");
-    let _ = write!(out, r#"<div class="ranges" data-zero="{spans}">"#);
+    let _ = write!(out, r#"<div class="ranges" data-zero="{spans}" {index}>"#);
     for (lo, hi) in ranges {
         let _ = write!(
             out,
@@ -527,7 +529,7 @@ fn heatmap(out: &mut String, cov: &WipeCoverage) {
             );
         }
         out.push_str(
-            "</div><output aria-live=\"polite\">Select a byte for its status.</output></div>",
+            "</div><output aria-live=\"polite\">Select a byte to see its status and recorded stores.</output></div>",
         );
     }
     out.push_str("</div>");

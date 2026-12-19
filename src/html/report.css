@@ -686,3 +686,15 @@ details.scope-box p {
   .columns { grid-template-columns: minmax(0, 1fr); }
   .bytes { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 }
+.bytes button[aria-pressed=true] { outline: 2px solid var(--calcite); outline-offset: 2px; }
+.range output a {
+  display: block;
+  margin-top: 6px;
+  text-decoration: underline;
+  text-decoration-color: var(--thulite);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  color: var(--calcite);
+}
+tbody tr.byte-site, tbody tr.byte-site:hover { background: rgb(255 46 136 / 0.12); }
+tbody tr.byte-site td:first-child { box-shadow: inset 2px 0 var(--thulite); }

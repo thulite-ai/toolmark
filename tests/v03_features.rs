@@ -566,6 +566,10 @@ fn vein_html_highlights_offending_instructions_cfg_blocks_and_sorts_failures_fir
     assert!(!html.contains("https://"));
     assert!(!html.contains("<script src="));
 
+    assert!(html.contains(r#"data-writes="0:0:8:1,1:8:16:1,2:16:24:1,3:24:32:1,"#));
+    assert!(html.contains(":0:8:0,"));
+    assert!(html.contains("Last recorded store first"));
+    assert!(html.contains(r#"data-writes="""#));
     // Offending instruction rows highlighted in red with rule badges!
     assert!(html.contains("class=\"fail-row\""));
     assert!(html.contains("class=\"rule-badge\""));

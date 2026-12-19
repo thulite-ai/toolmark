@@ -28,6 +28,12 @@ Use `toolmark demo --explain-wipe` for byte coverage in the terminal.
 
 ![toolmark offline interactive HTML report with byte-coverage maps and control-flow graphs](docs/assets/toolmark-report.png)
 
+## Follow a byte to its recorded stores
+
+In a development checkout, use the **First run** command to generate the demo HTML and select offset 0 in `demo_overwrite_wipe`. Follow the overwrite link to the instruction table. Compare offset 8 or select the same byte in the stack-copy example.
+
+The view links only stores with recorded intervals for the selected target and an unambiguous instruction row. Straight-line listings show the latest recorded store first. Branches show possible sites without assuming a unique last write. Untracked writes, alias effects and calls may have no exact link. The original coverage result remains authoritative.
+
 ## Three wipe failures that counting stores misses
 
 Counting zeroing stores (`min_wipe_ops = 4`) passes all four functions below.
