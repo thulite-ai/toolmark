@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A report that cannot be written to standard output is now an inspection error with exit code 2, and `--evidence` says `unknown`. On a full disk the command used to stop with a panic message and status 101. A reader that leaves early, such as `head`, does not change the exit code.
 - AArch64 `mov v0.s[1], wzr` and other single-lane moves no longer mark the whole vector register as zero. A later `str q0` could count 16 zero bytes when only 4 were written.
 - AArch64 register-offset addresses with `sxtw` now sign-extend the index. A negative index held in a `w` register was read as a large positive offset, so a store that overwrote wiped bytes was not seen.
 - Byte wipe floors now drop every counted byte at an instruction the model does not know. Before, such an instruction only cleared the register it named last, so `maskmovdqu` and `movdir64b` stores through %rdi, `rdpkru` writing %eax and %edx, FEAT_MOPS `setp`/`setm`/`sete` and `ld64b` could leave a floor passing.

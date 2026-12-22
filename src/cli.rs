@@ -1,6 +1,12 @@
 //! The command line shared by `toolmark` and `cargo toolmark`.
 
-use std::io::IsTerminal as _;
+#![deny(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "these macros panic when a write fails"
+)]
+
+use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -543,12 +549,24 @@ fn execute(
     })
 }
 
-fn eprint_line(line: &str) {
-    if report::should_color(std::io::stderr().is_terminal()) {
-        eprint!("{}", report::colorize_text(&format!("{line}\n")));
-    } else {
-        eprintln!("{line}");
+/// Writes an answer to stdout. A reader that left early, such as `head`, is not an error.
+fn print_out(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write to stdout: {e}"))
+        }
+        _ => Ok(()),
     }
+}
+
+/// Writes a line to stderr. If that fails too, the exit code still tells.
+fn eprint_line(line: &str) {
+    let mut text = format!("{line}\n");
+    if report::should_color(std::io::stderr().is_terminal()) {
+        text = report::colorize_text(&text);
+    }
+    let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
 /// Runs the program on `args` (without the program name) and returns its
@@ -558,15 +576,20 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
     let program = one_line(program);
     let options = match parse(&program, args) {
         Ok(Parsed::Print(text)) => {
-            print!("{text}");
-            return ExitCode::SUCCESS;
+            return match print_out(&text) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprint_line(&format!("INSPECTION ERROR: {message}"));
+                    ExitCode::from(EXIT_INSPECTION_ERROR)
+                }
+            };
         }
         Ok(Parsed::Run(options)) => options,
         Err(message) => {
             eprint_line(&format!("INSPECTION ERROR: {}", one_line(&message)));
-            eprintln!(
+            eprint_line(&format!(
                 "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
-            );
+            ));
             return ExitCode::from(EXIT_INSPECTION_ERROR);
         }
     };
@@ -591,12 +614,16 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
         eprint_line(&format!("warning: {}", one_line(warning)));
     }
     if let Some(text) = text {
-        if options.format == OutputFormat::Text
+        let printed = if options.format == OutputFormat::Text
             && report::should_color(std::io::stdout().is_terminal())
         {
-            print!("{}", report::colorize_text(&text));
+            print_out(&report::colorize_text(&text))
         } else {
-            print!("{text}");
+            print_out(&text)
+        };
+        if let Err(message) = printed {
+            receipt.error(&message);
+            eprint_line(&format!("INSPECTION ERROR: {message}"));
         }
         if let Some(path) = &options.report
             && let Err(message) = write_output(path, "report", &text, &mut receipt)

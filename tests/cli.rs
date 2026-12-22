@@ -49,6 +49,68 @@ fn cargo_subcommand_is_the_same_program() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+/// An answer that cannot be stored must not pass, and `| head` must not change the verdict.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_is_an_error_and_an_early_reader_is_not() {
+    let dir = scratch("cli-writes");
+    let policy = write(&dir, "toolmark.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let divides = write(&dir, "divides.s", DIVIDES);
+    let evidence = dir.join("evidence.json");
+    let asm = |input: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_toolmark"));
+        command
+            .args(["asm", "--policy", &policy, "--target", X86, "--evidence"])
+            .arg(&evidence)
+            .arg(input);
+        command
+    };
+    let plain = |arg: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_toolmark"));
+        command.arg(arg);
+        command
+    };
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    for (mut command, verdict) in [
+        (plain("--help"), 0),
+        (plain("--version"), 0),
+        (plain("demo"), 0),
+        (asm(&clean), 0),
+        (asm(&divides), 1),
+    ] {
+        let out = command.stdout(full()).output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{command:?}: {err}");
+        assert!(
+            err.contains("INSPECTION ERROR: cannot write to stdout: "),
+            "{command:?}: {err}"
+        );
+        if let Ok(stored) = std::fs::read_to_string(&evidence) {
+            assert!(stored.contains(r#""outcome": "unknown""#), "{stored}");
+        }
+        let status = command.stderr(full()).status().unwrap();
+        assert_eq!(status.code(), Some(2), "{command:?}");
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = command
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(verdict), "{command:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!err.contains("INSPECTION ERROR"), "{command:?}: {err}");
+    }
+    assert!(evidence.exists());
+}
+
 #[test]
 fn asm_mode_three_exits() {
     let dir = scratch("cli-asm");
