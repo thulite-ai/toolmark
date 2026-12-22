@@ -31,7 +31,7 @@ exit `2`.
 | --- | --- | --- |
 | `forbid_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any defined or undefined/imported symbol in the artifact matches any pattern (exact match or `*` glob; matches raw and demangled Rust spellings). Also available via repeatable `--forbid-symbol <pattern>`. |
 | `require_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any pattern matches zero symbols in the artifact's audited symbol table. Also available via repeatable `--require-symbol <pattern>`. |
-| `allow_stripped` | bool | A stripped file does not name its internal functions, so `forbid_symbols` exits `2` on it: an ELF or Mach-O file that lost the names of its local functions, a stripped WebAssembly module, or a PE file without a COFF symbol table. `true` accepts such a file and checks its imports and exports only. When only some functions have no name, as with hand-written assembly, the check goes on and `non_claims` says how many. Also available as `--allow-stripped`. |
+| `allow_stripped` | bool | A stripped file does not name its internal functions, so `forbid_symbols` exits `2` on it: an ELF or Mach-O file that lost the names of its local functions, a stripped WebAssembly module, or a PE file without a COFF symbol table, also as a member of an archive. `true` accepts such a file and checks its imports and exports only. When only some functions have no name, as with hand-written assembly, the check goes on and `non_claims` says how many. Also available as `--allow-stripped`. |
 
 ### Per-symbol keys (`[[symbol]]`)
 

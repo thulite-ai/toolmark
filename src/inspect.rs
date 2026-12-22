@@ -858,9 +858,6 @@ fn inspect_binary_symbols_only(
         "symbol reader: built-in zero-dep {} parser",
         parsed.kind.name()
     ));
-    if parsed.kind == BinaryKind::Elf && !parsed.elf_has_symtab && parsed.elf_has_dynsym {
-        note_unnamed(policy, &mut report, STRIPPED_ELF);
-    }
     if source_lines {
         report.warnings.push(NO_SOURCE_LINES.to_owned());
     }
@@ -875,8 +872,6 @@ fn inspect_binary_symbols_only(
 
 const NO_SOURCE_LINES: &str =
     "--source-lines: no DWARF line info found; set [profile.release] debug = \"line-tables-only\"";
-
-const STRIPPED_ELF: &str = "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols";
 
 /// Says which symbols the file no longer names. `forbid_symbols` cannot hold for
 /// those, unless the policy accepts a stripped file.
@@ -922,13 +917,15 @@ pub(crate) fn inspect_artifact(
     source_lines: bool,
     (input, mut input_kind, bytes): (Input, InputKind, Vec<u8>),
 ) -> Result<Report, String> {
+    let closure_rules = !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty();
     let mut gaps = binsym::Gaps::default();
-    let bin_syms = binsym::parse_checked(&bytes, &mut gaps);
+    let filled = binsym::fill_thin_archive(artifact, &bytes).filter(|_| closure_rules);
+    let filled = filled.transpose()?;
+    let bin_syms = binsym::parse_checked(filled.as_ref().unwrap_or(&bytes), &mut gaps);
     let programs = binsym::programs(&bytes).filter(|_| bin_syms.is_some());
     if let (Some(programs), Some(target)) = (&programs, target) {
         programs.of(target)?;
     }
-    let closure_rules = !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty();
     if policy.symbols.is_empty()
         && closure_rules
         && let Some(parsed) = bin_syms.as_ref()
@@ -1188,9 +1185,6 @@ fn inspect_linked_text_internal(
             });
         }
         if let Some(parsed) = bin_syms {
-            if parsed.kind == BinaryKind::Elf && !parsed.elf_has_symtab && parsed.elf_has_dynsym {
-                note_unnamed(policy, &mut report, STRIPPED_ELF);
-            }
             let symbols = parsed.symbols.iter();
             audited.extend(symbols.map(|symbol| AuditedSymbol::of_file(symbol, format)));
         }

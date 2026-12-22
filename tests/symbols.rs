@@ -664,6 +664,11 @@ fn damaged_headers_do_not_keep_the_reader_busy() {
     closure(&save(&dir, "many.so", &many), &[])
         .expect_exit(2)
         .expect_text("lies outside the file");
+    // All of them at one place.
+    many[58..60].fill(0);
+    closure(&save(&dir, "many.so", &many), &[])
+        .expect_exit(2)
+        .expect_text("are too short");
 }
 
 /// Puts one archive member behind the others.
@@ -696,4 +701,197 @@ fn only_the_index_of_an_archive_is_left_out() {
         let path = save(&dir, "object.a", &library);
         expect_found(&path, &["wanted", "f"], &["g"]);
     }
+}
+
+/// Where the header of a section starts in a file that [`elf`] made.
+fn section_header(file: &[u8], section: usize) -> usize {
+    let first = u64::from_le_bytes(file[40..48].try_into().unwrap());
+    usize::try_from(first).unwrap() + 64 * section
+}
+
+#[test]
+fn a_member_of_an_archive_that_lost_its_names_is_not_a_pass() {
+    let dir = scratch("symbols-stripped-member");
+    let whole = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
+    // The symbol table is gone, and there is a section that the program loads.
+    let mut bare = whole.clone();
+    let table = section_header(&bare, 2);
+    bare[table + 4] = 1;
+    let code = section_header(&bare, 1);
+    bare[code + 8] = 6;
+    // What a build adds for its own use and no program loads.
+    let mut extra = bare.clone();
+    extra[code + 8] = 0;
+    let mut library = archive("a.o/", &whole);
+    add_member(&mut library, "extra.o/", &extra);
+    closure(&save(&dir, "whole.a", &library), &[]).expect_exit(0);
+    for name in ["bare.o/", "other.o/"] {
+        add_member(&mut library, name, &bare);
+    }
+    let path = save(&dir, "bare.a", &library);
+    closure(&path, &[])
+        .expect_exit(2)
+        .expect_text("ELF .symtab is absent (stripped)")
+        .expect_text("(archive members `bare.o` and `other.o`)")
+        .expect_text("so forbid_symbols cannot be verified");
+    closure(&path, &["--allow-stripped"]).expect_exit(0);
+    gate(&["linked", "--require-symbol", "f", &path]).expect_exit(0);
+}
+
+#[test]
+fn a_thin_archive_is_read_with_the_files_it_names() {
+    let dir = scratch("symbols-thin");
+    let whole = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
+    let mut bare = whole.clone();
+    let (table, code) = (section_header(&bare, 2), section_header(&bare, 1));
+    bare[table + 4] = 1;
+    bare[code + 8] = 6;
+    let object = |name: &str, content: &[u8]| save(&dir, name, content);
+    object("a rather long name.o", &whole);
+    object("bare.o", &bare);
+    let names = "a rather long name.o/\nbare.o/\n";
+    let archive = |members: &[&str]| {
+        let mut out = b"!<thin>\n".to_vec();
+        out.extend(format!("{:<48}{:<10}`\n{names}", "//", names.len()).bytes());
+        for name in members {
+            out.extend(format!("{name:<48}{:<10}`\n", 7).bytes());
+        }
+        out
+    };
+    let good = save(&dir, "good.a", &archive(&["/0"]));
+    closure(&good, &[]).expect_exit(0);
+    gate(&["linked", "--forbid-symbol", "f", &good]).expect_exit(1);
+    closure(&save(&dir, "bare.a", &archive(&["/0", "/22"])), &[])
+        .expect_exit(2)
+        .expect_text("(stripped); symbol closure")
+        .expect_text("(archive member `bare.o`)");
+    closure(&save(&dir, "gone.a", &archive(&["/0", "gone.o/"])), &[])
+        .expect_exit(2)
+        .expect_text("gone.o, which the thin archive");
+}
+
+/// A 64-bit ELF object file with symbols (name, `st_info`, offset in its code)
+/// and unwind data for the functions at some offsets.
+fn object(symbols: &[(&str, u8, u64)], functions: &[u64]) -> Vec<u8> {
+    let mut names = vec![0];
+    // The second symbol stands for the section with the code.
+    let mut table = vec![0; 24];
+    put(
+        &mut table,
+        &[(0, 4), (3, 1), (0, 1), (1, 2), (0, 8), (0, 8)],
+    );
+    for (name, info, offset) in symbols {
+        let at = name_at(&mut names, name);
+        put(
+            &mut table,
+            &[
+                (at, 4),
+                (u64::from(*info), 1),
+                (0, 1),
+                (1, 2),
+                (*offset, 8),
+                (4, 8),
+            ],
+        );
+    }
+    // The last symbol stands for the unwind data, as in files for RISC-V, where
+    // a second relocation takes the place of the field off the start.
+    let last = number(table.len() / 24);
+    put(
+        &mut table,
+        &[(0, 4), (3, 1), (0, 1), (2, 2), (0, 8), (0, 8)],
+    );
+    // What the functions have in common, then an entry for each.
+    let mut unwind = Vec::new();
+    put(&mut unwind, &[(12, 4), (0, 4), (1, 8)]);
+    let mut moves = Vec::new();
+    for start in functions {
+        let at = number(unwind.len());
+        put(&mut moves, &[(at + 8, 8), (2, 4), (1, 4), (*start, 8)]);
+        put(&mut moves, &[(at + 8, 8), (2, 4), (last, 4), (at + 8, 8)]);
+        put(&mut unwind, &[(12, 4), (at + 4, 4), (0, 4), (4, 4)]);
+    }
+    let sections = b"\0.text\0.rela.eh_frame\0.symtab\0.strtab\0";
+    let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+    out.resize(64, 0);
+    let mut parts = Vec::new();
+    for part in [&[0x90; 0x40][..], &unwind, &moves, &table, &names, sections] {
+        parts.push((number(out.len()), number(part.len())));
+        out.extend_from_slice(part);
+    }
+    let headers = number(out.len());
+    // Name, type, flags, offset and size, link, info and entry size.
+    for (name, kind, flags, (offset, size), link, info, entry) in [
+        (0, 0, 0, (0, 0), 0, 0, 0),
+        (1, 1, 6, parts[0], 0, 0, 0),
+        (12, 1, 2, parts[1], 0, 0, 0),
+        (7, 4, 0, parts[2], 4, 2, 24),
+        (22, 2, 0, parts[3], 5, 1, 24),
+        (30, 3, 0, parts[4], 0, 0, 0),
+        (30, 3, 0, parts[5], 0, 0, 0),
+    ] {
+        put(&mut out, &[(name, 4), (kind, 4), (flags, 8), (0, 8)]);
+        put(&mut out, &[(offset, 8), (size, 8), (link, 4), (info, 4)]);
+        put(&mut out, &[(1, 8), (entry, 8)]);
+    }
+    let mut head = Vec::new();
+    put(&mut head, &[(1, 2), (u64::from(X86_64), 2), (1, 4)]);
+    put(&mut head, &[(0, 8), (0, 8), (headers, 8), (0, 4)]);
+    put(
+        &mut head,
+        &[(64, 2), (0, 2), (0, 2), (64, 2), (7, 2), (6, 2)],
+    );
+    out[16..16 + head.len()].copy_from_slice(&head);
+    out
+}
+
+#[test]
+fn an_object_file_that_lost_its_local_names_is_not_a_pass() {
+    let dir = scratch("symbols-stripped-object");
+    let all = [
+        ("shown", GLOBAL, 0),
+        ("hidden", LOCAL, 0x10),
+        ("helper", LOCAL, 0x20),
+    ];
+    let functions = [0, 0x10, 0x20];
+    closure(&save(&dir, "all.o", &object(&all, &functions)), &[])
+        .expect_exit(0)
+        .expect_no_text("does not name");
+    let most = save(&dir, "most.o", &object(&all[..2], &functions));
+    closure(&most, &[])
+        .expect_exit(0)
+        .expect_text("non-claim: ELF object file does not name 1 of its 3 functions, as with");
+    // The C library has unwind data that starts before the function does, and two
+    // entries for one function. Each name covers 4 bytes here.
+    let names = [all[0], ("next", GLOBAL, 0x10)];
+    let odd = save(&dir, "odd.o", &object(&names, &[0, 0xf, 0x12]));
+    closure(&odd, &[])
+        .expect_exit(0)
+        .expect_no_text("does not name");
+    let before = save(&dir, "before.o", &object(&names, &[0, 0xc]));
+    closure(&before, &[])
+        .expect_exit(2)
+        .expect_text("does not name 1 of its 2 functions (stripped)");
+    // A label that an assembler made is no name.
+    let labels = [all[0], (".L0 ", MARK, 0x10), (".L0 ", MARK, 0x20)];
+    let global = save(&dir, "global.o", &object(&labels, &functions));
+    closure(&global, &[])
+        .expect_exit(2)
+        .expect_text("ELF object file does not name 2 of its 3 functions (stripped)");
+    closure(&global, &["--allow-stripped"]).expect_exit(0);
+    let library = save(
+        &dir,
+        "global.a",
+        &archive("a.o/", &object(&labels, &functions)),
+    );
+    closure(&library, &[])
+        .expect_exit(2)
+        .expect_text("(archive member `a.o`)");
+    // Without unwind data nothing can be said about names that are gone.
+    let mut plain = object(&all[..1], &functions);
+    let list = section_header(&plain, 3);
+    plain[list + 4] = 1;
+    closure(&save(&dir, "plain.o", &plain), &[])
+        .expect_exit(0)
+        .expect_text("non-claim: ELF object file has no list of its functions");
 }

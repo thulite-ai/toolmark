@@ -7,13 +7,17 @@
 
 mod functions;
 mod imports;
+mod thin;
 mod universal;
 
 use self::functions::Named;
 #[cfg(test)]
 pub(crate) use self::imports::tests::library;
 pub(crate) use self::imports::{CodeMap, code_map};
+pub(crate) use self::thin::fill_thin_archive;
 pub(crate) use self::universal::programs;
+use std::collections::BTreeMap;
+
 use crate::model::{Arch, Format, InputKind, coff_header};
 use crate::report::count;
 
@@ -119,11 +123,57 @@ impl Gaps {
         }
     }
 
-    /// Every member of an archive can have the same note.
+    /// Every program of a universal file can have the same note.
     fn nameless(&mut self, note: String) {
         if !self.unnamed.contains(&note) {
             self.unnamed.push(note);
         }
+    }
+}
+
+/// The notes about the members of an archive, each once and with the names of
+/// the members it is about.
+#[derive(Default)]
+struct MemberNotes {
+    unnamed: BTreeMap<String, Vec<String>>,
+    limits: BTreeMap<String, Vec<String>>,
+}
+
+impl MemberNotes {
+    /// Takes the notes from `own`, what the reader could not tell about
+    /// `member`, and leaves the unread parts for `gaps`.
+    fn add(&mut self, member: &str, own: Gaps, gaps: &mut Gaps) {
+        for part in own.unread {
+            gaps.skipped(format!("archive member `{member}`: {part}"));
+        }
+        gaps.more = gaps.more.saturating_add(own.more);
+        for (notes, new) in [
+            (&mut self.unnamed, own.unnamed),
+            (&mut self.limits, own.limits),
+        ] {
+            for note in new {
+                notes.entry(note).or_default().push(format!("`{member}`"));
+            }
+        }
+    }
+
+    fn report(self, gaps: &mut Gaps) {
+        const SHOWN: usize = 5;
+        let text = |(note, mut members): (String, Vec<String>)| {
+            let more = members.len().saturating_sub(SHOWN);
+            if more > 0 {
+                members.truncate(SHOWN);
+                members.push(format!("{more} more"));
+            }
+            let last = members.pop().unwrap_or_default();
+            if members.is_empty() {
+                format!("{note} (archive member {last})")
+            } else {
+                format!("{note} (archive members {} and {last})", members.join(", "))
+            }
+        };
+        gaps.unnamed.extend(self.unnamed.into_iter().map(text));
+        gaps.limits.extend(self.limits.into_iter().map(text));
     }
 }
 
@@ -270,6 +320,7 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
     let mut elf_has_symtab = false;
     let mut elf_has_dynsym = false;
     let mut long_names: &[u8] = &[];
+    let mut notes = MemberNotes::default();
 
     while pos < bytes.len() {
         let header = bytes
@@ -313,10 +364,11 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
         if is_table || (is_index && is_first) || is_metadata {
             continue;
         }
+        let mut own = Gaps::default();
         let parsed = if universal && universal::is_universal(content) {
-            parse_universal(content, gaps, false)
+            parse_universal(content, &mut own, false)
         } else {
-            parse_object(content, gaps)
+            parse_object(content, &mut own)
         };
         let Some(parsed) = parsed else {
             if is_index {
@@ -332,6 +384,7 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
             gaps.skipped(format!("archive member `{name}` is {what}"));
             continue;
         };
+        notes.add(&name, own, gaps);
         members = members.saturating_add(1);
         if arch.is_none() {
             arch = parsed.arch;
@@ -341,6 +394,7 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
         elf_has_dynsym |= parsed.elf_has_dynsym;
         symbols.extend(parsed.symbols);
     }
+    notes.report(gaps);
 
     BinarySymbols {
         kind: BinaryKind::Archive,
@@ -361,6 +415,7 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
 fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const SHT_SYMTAB: u32 = 2;
     const SHT_DYNSYM: u32 = 11;
+    const ET_REL: u16 = 1;
     const ET_EXEC: u16 = 2;
     const ET_DYN: u16 = 3;
     const STB_LOCAL: u8 = 0;
@@ -373,6 +428,8 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         2 => false,
         _ => return None,
     };
+    let e_type = read_u16(bytes, 16, le)?;
+    let is_object = e_type == ET_REL;
     let e_machine = read_u16(bytes, 18, le)?;
     let arch = match e_machine {
         62 if class == 2 => Some(Arch::X86_64),
@@ -485,7 +542,7 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                 let Some(pos) = sym_i.checked_mul(entsize) else {
                     break;
                 };
-                let (st_name, st_info, st_shndx, st_value) = if is_64 {
+                let (st_name, st_info, st_shndx, st_value, st_size) = if is_64 {
                     let Some(st_name) = read_u32(symtab, pos, le) else {
                         break;
                     };
@@ -498,7 +555,8 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     let Some(st_value) = read_u64(symtab, pos.saturating_add(8), le) else {
                         break;
                     };
-                    (st_name, st_info, st_shndx, st_value)
+                    let st_size = read_u64(symtab, pos.saturating_add(16), le);
+                    (st_name, st_info, st_shndx, st_value, st_size)
                 } else {
                     let Some(st_name) = read_u32(symtab, pos, le) else {
                         break;
@@ -512,7 +570,8 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     let Some(st_value) = read_u32(symtab, pos.saturating_add(4), le) else {
                         break;
                     };
-                    (st_name, st_info, st_shndx, u64::from(st_value))
+                    let st_size = read_u32(symtab, pos.saturating_add(8), le).map(u64::from);
+                    (st_name, st_info, st_shndx, u64::from(st_value), st_size)
                 };
                 let st_type = st_info & 0x0f;
                 if st_type == STT_SECTION || st_type == STT_FILE {
@@ -542,8 +601,11 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     continue;
                 }
                 let defined = st_shndx != 0;
-                if defined {
-                    named.add(st_value, st_info >> 4 == STB_LOCAL);
+                // Assemblers for RISC-V keep labels such as `.L0 ` at each start.
+                if defined && !(is_object && name.starts_with(".L")) {
+                    let section = if is_object { st_shndx } else { 0 };
+                    let size = st_size.unwrap_or(0);
+                    named.add((section, st_value), size, st_info >> 4 == STB_LOCAL);
                 }
                 symbols.push(BinarySymbol {
                     name,
@@ -559,11 +621,25 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         }
     }
 
-    // Without `.symtab` the file is stripped in any case.
-    if elf_has_symtab && matches!(read_u16(bytes, 16, le)?, ET_EXEC | ET_DYN) {
-        let jumps = elf_jumps(bytes, (is_64, le), (shoff, sh_stride, shnum));
+    let sections = elf_sections(bytes, (is_64, le), (shoff, sh_stride, shnum));
+    let is_code = |section: &Section<'_>| section.flags & 4 != 0 && section.size > 0;
+    if !elf_has_symtab {
+        // Files that hold nothing to load, such as the debug information of
+        // another file, had no names to lose.
+        if sections.is_empty() || sections.iter().any(Section::is_loaded) {
+            gaps.nameless(if elf_has_dynsym {
+                "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols"
+            } else {
+                "ELF .symtab is absent (stripped); symbol closure does not cover the symbols that the file no longer names"
+            }.to_owned());
+        }
+    } else if matches!(e_type, ET_EXEC | ET_DYN) {
+        let jumps = elf_jumps(&sections);
         let starts = functions::elf_starts(bytes, (is_64, le), &jumps);
-        named.report("ELF file", starts.as_deref(), gaps);
+        named.report("ELF file", starts, gaps);
+    } else if is_object && sections.iter().any(is_code) {
+        let starts = functions::object_starts(bytes, (is_64, le), e_machine, &sections);
+        named.report("ELF object file", starts, gaps);
     }
 
     let bits = if is_64 { "elf64" } else { "elf32" };
@@ -587,36 +663,92 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     })
 }
 
-/// The address and size of the sections with the jumps to imported functions,
-/// which have unwind data and no names.
-fn elf_jumps(
+/// One section of an ELF file.
+struct Section<'a> {
+    name: &'a [u8],
+    kind: u32,
+    flags: u64,
+    address: u64,
+    offset: u64,
+    size: u64,
+    /// The section with the symbols that a list of relocations is about.
+    link: usize,
+    /// The section that a list of relocations changes.
+    info: usize,
+}
+
+impl<'a> Section<'a> {
+    fn content(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        let start = usize::try_from(self.offset).ok()?;
+        bytes.get(start..start.checked_add(usize::try_from(self.size).ok()?)?)
+    }
+
+    /// Whether a program has this section in memory. Notes for the linker and
+    /// the loader do not count.
+    fn is_loaded(&self) -> bool {
+        const SHT_NOTE: u32 = 7;
+        const SHF_ALLOC: u64 = 2;
+        self.flags & SHF_ALLOC != 0 && self.size > 0 && self.kind != SHT_NOTE
+    }
+}
+
+/// The section headers that lie inside the file.
+fn elf_sections(
     bytes: &[u8],
     (is_64, le): (bool, bool),
     (first, len, count): (usize, usize, usize),
-) -> Vec<(u64, u64)> {
+) -> Vec<Section<'_>> {
+    if first == 0 || len < if is_64 { 64 } else { 40 } {
+        return Vec::new();
+    }
     let header = |idx: usize| idx.checked_mul(len)?.checked_add(first);
+    let word = |at: usize, field: usize| read_u32(bytes, at.checked_add(field)?, le);
     // The offsets in a section header of 64 and of 32 bits.
     let number = |at: usize, wide: usize, narrow: usize| {
         if is_64 {
             read_u64(bytes, at.checked_add(wide)?, le)
         } else {
-            read_u32(bytes, at.checked_add(narrow)?, le).map(u64::from)
+            word(at, narrow).map(u64::from)
         }
     };
+    let index = |at: usize, wide: usize, narrow: usize| {
+        usize::try_from(word(at, if is_64 { wide } else { narrow })?).ok()
+    };
+    // An index that does not fit is in section 0.
     let names = read_u16(bytes, if is_64 { 62 } else { 50 }, le)
-        .and_then(|idx| header(usize::from(idx)))
+        .and_then(|idx| match idx {
+            0xffff => index(first, 40, 24),
+            _ => Some(usize::from(idx)),
+        })
+        .and_then(header)
         .and_then(|at| usize::try_from(number(at, 24, 16)?).ok())
         .and_then(|at| bytes.get(at..))
         .unwrap_or(&[]);
-    let section = |at| {
-        let name = names.get(usize::try_from(read_u32(bytes, at, le)?).ok()?..)?;
-        let jump = name.starts_with(b".plt") || name.starts_with(b".iplt");
-        jump.then_some((number(at, 16, 12)?, number(at, 32, 20)?))
+    let section = |at: usize| {
+        let name = names.get(index(at, 0, 0)?..).unwrap_or(&[]);
+        Some(Section {
+            name: name.split(|b| *b == 0).next().unwrap_or(&[]),
+            kind: word(at, 4)?,
+            flags: number(at, 8, 8)?,
+            address: number(at, 16, 12)?,
+            offset: number(at, 24, 16)?,
+            size: number(at, 32, 20)?,
+            link: index(at, 40, 24)?,
+            info: index(at, 44, 28)?,
+        })
     };
     // A damaged file can claim any number of sections.
-    (0..count)
-        .map_while(|idx| header(idx).filter(|at| *at < bytes.len()))
-        .filter_map(section)
+    (0..count).map_while(|idx| section(header(idx)?)).collect()
+}
+
+/// The address and size of the sections with the jumps to imported functions,
+/// which have unwind data and no names.
+fn elf_jumps(sections: &[Section<'_>]) -> Vec<(u64, u64)> {
+    let jumps = sections
+        .iter()
+        .filter(|section| section.name.starts_with(b".plt") || section.name.starts_with(b".iplt"));
+    jumps
+        .map(|section| (section.address, section.size))
         .collect()
 }
 
@@ -806,7 +938,7 @@ fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                         }
                     };
                     if kind == N_SECT {
-                        named.add(entry.value, entry.kind & N_EXT == 0);
+                        named.add((0, entry.value), 0, entry.kind & N_EXT == 0);
                     }
                     symbols.push(BinarySymbol {
                         name,
@@ -823,7 +955,9 @@ fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     if matches!(filetype, 2 | 6 | 8 | 11) {
         let starts = starts.zip(text);
         let starts = starts.and_then(|(list, text)| functions::macho_starts(bytes, list, text));
-        named.report("Mach-O file", starts.as_deref(), gaps);
+        let starts: Option<Vec<_>> =
+            starts.map(|starts| starts.iter().map(|at| ((0, *at), 0)).collect());
+        named.report("Mach-O file", starts, gaps);
     }
 
     let label = match arch {
