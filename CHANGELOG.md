@@ -11,6 +11,10 @@
 - `forbid_division` now catches the SVE reversed integer divisions `sdivr` and `udivr`.
 - `forbid_symbols` and `require_symbols` on an ELF or Mach-O file now give an inspection error when part of a symbol table cannot be read: a table, entry or name outside the file, or a name with no terminator. Before, the reader cut such a name short or dropped the symbol, and a ban on it could pass.
 
+### Changed
+
+- Byte wipe floors join paths in linear time. A listing with 4,096 separate wiped spans and 1,000 branches took 15.5 s and now takes 0.42 s (median of five runs).
+
 ## 0.3.2 · 2026-12-19
 
 Select a byte in a wipe report and follow links to the recorded stores. Ambiguous control flow shows possible sites, with no claim that a single write ran last.

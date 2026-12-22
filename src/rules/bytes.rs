@@ -121,17 +121,21 @@ impl Spans {
         changed
     }
 
+    /// Both lists are sorted and disjoint, so one pass over each is enough.
     fn intersect(&self, other: &Self) -> Self {
         let mut out = Vec::new();
-        for &(a, b) in &self.0 {
-            for &(c, d) in &other.0 {
-                let (lo, hi) = (a.max(c), b.min(d));
-                if lo < hi {
-                    out.push((lo, hi));
-                }
+        let (mut i, mut j) = (0_usize, 0_usize);
+        while let (Some(&(a, b)), Some(&(c, d))) = (self.0.get(i), other.0.get(j)) {
+            let (lo, hi) = (a.max(c), b.min(d));
+            if lo < hi {
+                out.push((lo, hi));
+            }
+            if b < d {
+                i = i.saturating_add(1);
+            } else {
+                j = j.saturating_add(1);
             }
         }
-        out.sort_unstable();
         Self(out)
     }
 
@@ -2407,6 +2411,38 @@ mod tests {
         t.add(2, 30);
         assert_eq!(s.intersect(&t).0, [(2, 4), (26, 30)]);
         assert_eq!(s.missing_in(0, 32), [(4, 26)]);
+    }
+
+    #[test]
+    fn intersect_matches_the_pairwise_definition() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % n).unwrap_or(0)
+        };
+        for _ in 0..2000 {
+            let (mut s, mut t) = (Spans::default(), Spans::default());
+            for _ in 0..next(8) {
+                let lo = next(64) - 16;
+                s.add(lo, lo + next(12));
+            }
+            for _ in 0..next(8) {
+                let lo = next(64) - 16;
+                t.add(lo, lo + next(12));
+            }
+            let mut pairwise = Vec::new();
+            for &(a, b) in &s.0 {
+                for &(c, d) in &t.0 {
+                    if a.max(c) < b.min(d) {
+                        pairwise.push((a.max(c), b.min(d)));
+                    }
+                }
+            }
+            pairwise.sort_unstable();
+            assert_eq!(s.intersect(&t).0, pairwise, "{s:?} {t:?}");
+        }
     }
 
     #[test]
