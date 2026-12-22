@@ -312,12 +312,20 @@ fn is_fixed_got_slot(insn: &Insn) -> bool {
     insn.operands.contains("(%rip)") && insn.slot_symbol.is_some()
 }
 
+/// Whether a jump or a call through a register goes to an address that the
+/// instructions before it put together, such as the `jalr` of a RISC-V call.
+fn has_fixed_target(insn: &Insn) -> bool {
+    insn.target_symbol.is_some() || insn.target_local.is_some()
+}
+
 /// Classifies `insn` as a conditional branch, indirect jump, indirect call, or
 /// neither.
 ///
 /// A jump or call through a verified linker GOT slot (`*sym@GOTPCREL(%rip)` or
 /// a resolved dynamic-relocation slot) goes to one fixed symbol whatever the
 /// data is, so it is not classified as data-dependent indirect control flow.
+/// Neither is a jump or call through a register to an address that the
+/// instructions before it put together, such as `auipc` and `jalr`.
 #[must_use]
 pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
     let mnemonic = base_mnemonic(&insn.mnemonic);
@@ -353,6 +361,8 @@ pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
                 || matches!(mnemonic, "tbz" | "tbnz")
             {
                 Some(BranchKind::Conditional)
+            } else if has_fixed_target(insn) {
+                None
             } else if matches!(mnemonic, "br" | "braa" | "brab" | "braaz" | "brabz") {
                 Some(BranchKind::IndirectJump)
             } else if matches!(mnemonic, "blr" | "blraa" | "blrab" | "blraaz" | "blrabz") {
@@ -1047,7 +1057,7 @@ fn record_call(
     }
 }
 
-fn split_operands(operands: &str) -> Vec<&str> {
+pub(crate) fn split_operands(operands: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0_u32;
     let mut start = 0_usize;

@@ -16,8 +16,15 @@ const ARM: &str = "aarch64-unknown-linux-gnu";
 const NO_DIVISION: &str = "name='f'\nforbid_division=true";
 
 fn inspect(target: &str, entry: &str, asm: &str) -> Report {
+    inspect_files(target, entry, &[("probe.s", asm)])
+}
+
+fn inspect_files(target: &str, entry: &str, files: &[(&str, &str)]) -> Report {
     let policy = Policy::parse(format!("version=1\n[[symbol]]\n{entry}\n").as_bytes()).unwrap();
-    let files = [("probe.s".to_owned(), asm.as_bytes().to_vec())];
+    let files: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(name, asm)| ((*name).to_owned(), asm.as_bytes().to_vec()))
+        .collect();
     inspect_asm(&policy, "policy", target, &files).unwrap()
 }
 
@@ -125,6 +132,49 @@ fn code_that_a_function_calls_is_followed_when_it_was_split_off() {
     // An entry that has no rule for such code does not read it.
     let report = inspect(X86, "name='f'\nrequire_wipe=true", &asm("f.part.0", "nop"));
     assert_eq!(report.symbols.len(), 1);
+}
+
+#[test]
+fn each_file_can_have_a_function_of_the_same_name() {
+    // `f` calls the function in its own file, unless other files can use it.
+    let file = |caller: &str, helper: &str, scope: &str, how: &str| {
+        format!(
+            ".globl {caller}\n.type {caller},@function\n{caller}:\nxorl %eax, %eax\n\
+             call {helper}\nret\n.size {caller}, .-{caller}\n\
+             {scope}\n.type {helper},@function\n{helper}:\n{how}\nret\n.size {helper}, .-{helper}\n"
+        )
+    };
+    for helper in ["OUTLINED_FUNCTION_0", "g"] {
+        let entry = if helper == "g" {
+            "follow_calls=true"
+        } else {
+            ""
+        };
+        let judge = |scope: &str, (own, other): (&str, &str)| {
+            let own = file("f", helper, scope, own);
+            let other = file("other", helper, scope, other);
+            inspect_files(
+                X86,
+                &format!("{NO_DIVISION}\n{entry}"),
+                &[("other.s", &other), ("own.s", &own)],
+            )
+        };
+        let report = judge("", ("divl %ecx", "nop"));
+        assert_eq!(report.failures.len(), 1, "{helper}\n{report:?}");
+        assert!(report.failures[0].at.starts_with("own.s:"), "{report:?}");
+        let report = judge("", ("nop", "divl %ecx"));
+        assert_eq!(report.verdict(), Verdict::Pass, "{helper}\n{report:?}");
+        for scope in [".globl", ".weak"] {
+            let scope = format!("{scope} {helper}");
+            let report = judge(&scope, ("nop", "nop"));
+            assert_eq!(
+                report.verdict(),
+                Verdict::RuleFailure,
+                "{scope}\n{report:?}"
+            );
+            assert!(report.failures[0].detail.contains("ambiguous helper"));
+        }
+    }
 }
 
 #[test]

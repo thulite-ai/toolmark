@@ -1,0 +1,54 @@
+
+macos-arm64.dylib:	file format mach-o arm64
+
+SYMBOL TABLE:
+0000000000008010 l     O __DATA,__data __dyld_private
+0000000000000510 g     F __TEXT,__text _tag_eq
+000000000000052c g     F __TEXT,__text _reduce
+0000000000000000         *UND* ___udivti3
+0000000000000000         *UND* _memcmp
+0000000000000000         *UND* dyld_stub_binder
+
+Disassembly of section __TEXT,__text:
+
+0000000000000510 <_tag_eq>:
+     510: a9bf7bfd     	stp	x29, x30, [sp, #-0x10]!
+     514: 52800402     	mov	w2, #0x20               ; =32
+     518: 9400000a     	bl	0x540 <dyld_stub_binder+0x540>
+     51c: 7100001f     	cmp	w0, #0x0
+     520: 1a9f17e0     	cset	w0, eq
+     524: a8c17bfd     	ldp	x29, x30, [sp], #0x10
+     528: d65f03c0     	ret
+
+000000000000052c <_reduce>:
+     52c: a9bf7bfd     	stp	x29, x30, [sp, #-0x10]!
+     530: 94000007     	bl	0x54c <dyld_stub_binder+0x54c>
+     534: 91000400     	add	x0, x0, #0x1
+     538: a8c17bfd     	ldp	x29, x30, [sp], #0x10
+     53c: d65f03c0     	ret
+
+Disassembly of section __TEXT,__stubs:
+
+0000000000000540 <__stubs>:
+     540: 90000050     	adrp	x16, 0x8000 <dyld_stub_binder+0x8000>
+     544: f9400210     	ldr	x16, [x16]
+     548: d61f0200     	br	x16
+     54c: 90000050     	adrp	x16, 0x8000 <dyld_stub_binder+0x8000>
+     550: f9400610     	ldr	x16, [x16, #0x8]
+     554: d61f0200     	br	x16
+
+Disassembly of section __TEXT,__stub_helper:
+
+0000000000000558 <__stub_helper>:
+     558: 90000051     	adrp	x17, 0x8000 <dyld_stub_binder+0x8000>
+     55c: 91004231     	add	x17, x17, #0x10
+     560: a9bf47f0     	stp	x16, x17, [sp, #-0x10]!
+     564: 90000030     	adrp	x16, 0x4000 <dyld_stub_binder+0x4000>
+     568: f9400210     	ldr	x16, [x16]
+     56c: d61f0200     	br	x16
+     570: 18000050     	ldr	w16, 0x578 <__stub_helper+0x20>
+     574: 17fffff9     	b	0x558 <__stub_helper>
+     578: 00000000     	udf	#0x0
+     57c: 18000050     	ldr	w16, 0x584 <__stub_helper+0x2c>
+     580: 17fffff6     	b	0x558 <__stub_helper>
+     584: 0000000e     	udf	#0xe

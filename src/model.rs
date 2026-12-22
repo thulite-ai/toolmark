@@ -393,13 +393,14 @@ fn elf64_is_pie(bytes: &[u8], le: bool) -> bool {
 }
 
 fn classify_macho(bytes: &[u8]) -> Option<InputKind> {
-    // A universal file is what its first slice is.
-    let first_slice = match bytes.get(0..4)? {
-        [0xca, 0xfe, 0xba, 0xbe] => u64::from(read_u32(bytes, 16, false)?),
-        [0xca, 0xfe, 0xba, 0xbf] => read_u64(bytes, 16, false)?,
-        _ => 0,
+    // A universal file is what its first program is.
+    let bytes = match crate::binsym::programs(bytes) {
+        Some(programs) => programs.read.first()?.bytes?,
+        None => bytes,
     };
-    let bytes = bytes.get(usize::try_from(first_slice).ok()?..)?;
+    if bytes.starts_with(b"!<arch>\n") {
+        return Some(InputKind::StaticArchive);
+    }
     let le = match bytes.get(0..4)? {
         [0xcf, 0xfa, 0xed, 0xfe] => true,
         [0xfe, 0xed, 0xfa, 0xcf] => false,

@@ -91,6 +91,8 @@ pub(crate) struct AsmFile {
     parts: BTreeMap<String, Vec<usize>>,
     /// The pieces that are functions, in the order of the file.
     functions: Vec<usize>,
+    /// The functions that no other file can use.
+    local: BTreeSet<usize>,
 }
 
 /// Reads one assembly file. `path` is the name to show in locations.
@@ -115,16 +117,21 @@ impl AsmFile {
             named: BTreeMap::new(),
             parts: BTreeMap::new(),
             functions: Vec::new(),
+            local: BTreeSet::new(),
         }
     }
 
-    /// Ties the pieces together once all of them are read.
-    pub(super) fn finish(&mut self) {
+    /// Ties the pieces together once all of them are read. Other files can use
+    /// the names in `exported`.
+    pub(super) fn finish(&mut self, exported: &BTreeSet<String>) {
         self.name_aliases();
         let mut functions = Vec::new();
         for (idx, piece) in self.pieces.iter().enumerate() {
             if !piece.symbol.is_empty() {
                 functions.push(idx);
+            }
+            if !piece.names().any(|name| exported.contains(name)) {
+                self.local.insert(idx);
             }
             for (origin, tie) in split::origins(&piece.symbol) {
                 if tie == Tie::Part {
@@ -237,36 +244,21 @@ impl AsmFile {
         })
     }
 
-    /// Whether the name of the piece `part` says that it is a part of a function
-    /// that `members` hold.
-    fn is_part_of(&self, part: usize, members: &BTreeSet<usize>) -> bool {
-        self.pieces.get(part).is_some_and(|piece| {
-            split::origins(&piece.symbol).any(|(origin, tie)| {
-                tie == Tie::Part
-                    && self
-                        .named
-                        .get(origin)
-                        .is_some_and(|piece| members.contains(piece))
-            })
-        })
-    }
-
     /// The pieces that make up the function which `root` starts, `root` first.
     fn members(&self, root: usize) -> Vec<usize> {
         let mut members = BTreeSet::from([root]);
         let mut pending = vec![root];
         while let Some(idx) = pending.pop() {
-            let mut found = Vec::new();
-            for goal in self.jumps(idx) {
-                match goal {
-                    Goal::Label(place) => found.push(place.piece),
-                    // A jump to a function by its name is a tail call, unless the
-                    // name says that it is a part.
-                    Goal::Function(to) if self.is_part_of(to, &members) => found.push(to),
-                    Goal::Function(_) | Goal::Outside(_) | Goal::Unclear(_) => {}
-                }
-            }
-            // A jump table can lead to a part that no jump names.
+            // A jump to a function by its name is a tail call.
+            let mut found: Vec<usize> = self
+                .jumps(idx)
+                .filter_map(|goal| match goal {
+                    Goal::Label(place) => Some(place.piece),
+                    Goal::Function(_) | Goal::Outside(_) | Goal::Unclear(_) => None,
+                })
+                .collect();
+            // A part is known by its name. A jump table can lead to one that no
+            // jump names.
             if let Some(piece) = self.pieces.get(idx) {
                 for name in piece.names() {
                     let named = self.parts.get(name).into_iter().flatten();
@@ -381,6 +373,7 @@ impl AsmFile {
             total = total.saturating_add(self.pieces.get(member).map_or(0, |p| p.insns.len()));
         }
         let mut body = Body::default();
+        let mut callees = Vec::new();
         let mut problems = Vec::new();
         for &member in &members {
             let Some(piece) = self.pieces.get(member) else {
@@ -399,7 +392,8 @@ impl AsmFile {
             body.barriers = body.barriers.saturating_add(piece.barriers);
             problems.extend(piece.problems.iter().cloned());
             for target in &piece.targets {
-                let Some(insn) = body.insns.get_mut(shift(&target.insn)) else {
+                let at = shift(&target.insn);
+                let Some(insn) = body.insns.get_mut(at) else {
                     continue;
                 };
                 let from = Place {
@@ -407,13 +401,15 @@ impl AsmFile {
                     index: target.insn,
                 };
                 let call = rules::is_call(self.arch, insn);
+                let mut callee = None;
                 let place = match self.goal(from, target) {
                     Goal::Label(place) => Some(place),
-                    // Only a part of this function can be here.
-                    Goal::Function(piece) if piece != root && !call => {
-                        Some(Place { piece, index: 0 })
+                    Goal::Function(piece) => {
+                        callee = Some(piece).filter(|piece| self.local.contains(piece));
+                        // Only a part of this function can be here.
+                        let part = piece != root && !call;
+                        part.then_some(Place { piece, index: 0 })
                     }
-                    Goal::Function(_) => None,
                     Goal::Outside(name) => {
                         insn.target_symbol = Some(name.to_owned());
                         continue;
@@ -441,9 +437,11 @@ impl AsmFile {
                         total
                     })
                 });
-                match local {
-                    Some(index) => insn.target_local = Some(index),
-                    None => insn.target_symbol = Some(target.text.clone()),
+                if let Some(index) = local {
+                    insn.target_local = Some(index);
+                } else {
+                    insn.target_symbol = Some(target.text.clone());
+                    callees.extend(callee.map(|callee| (at, callee)));
                 }
             }
         }
@@ -458,7 +456,11 @@ impl AsmFile {
         }
         let instructions = count(len, "instruction");
         body.place = format!("{} ({instructions})", self.place(&members));
-        AsmFunction { body, problems }
+        AsmFunction {
+            body,
+            callees,
+            problems,
+        }
     }
 }
 

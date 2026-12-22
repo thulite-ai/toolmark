@@ -1,0 +1,69 @@
+
+cold-x86_64.so:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 cold.c
+0000000000001030 l     F .text	000000000000002c f.cold
+0000000000000000 l    df *ABS*	0000000000000000 
+0000000000003ef8 l     O .dynamic	0000000000000000 _DYNAMIC
+0000000000002000 l       .eh_frame_hdr	0000000000000000 __GNU_EH_FRAME_HDR
+0000000000003fe8 l     O .got.plt	0000000000000000 _GLOBAL_OFFSET_TABLE_
+0000000000001060 g     F .text	0000000000000028 f
+0000000000000000         *UND*	0000000000000000 g
+0000000000000000         *UND*	0000000000000000 note
+
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE                     VALUE
+0000000000004000 R_X86_64_JUMP_SLOT       g
+0000000000004008 R_X86_64_JUMP_SLOT       note
+
+Disassembly of section .plt:
+
+0000000000001000 <.plt>:
+    1000: ff 35 ea 2f 00 00            	pushq	0x2fea(%rip)            # 0x3ff0 <_GLOBAL_OFFSET_TABLE_+0x8>
+    1006: ff 25 ec 2f 00 00            	jmpq	*0x2fec(%rip)           # 0x3ff8 <_GLOBAL_OFFSET_TABLE_+0x10>
+    100c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000001010 <g@plt>:
+    1010: ff 25 ea 2f 00 00            	jmpq	*0x2fea(%rip)           # 0x4000 <_GLOBAL_OFFSET_TABLE_+0x18>
+    1016: 68 00 00 00 00               	pushq	$0x0
+    101b: e9 e0 ff ff ff               	jmp	0x1000 <.plt>
+
+0000000000001020 <note@plt>:
+    1020: ff 25 e2 2f 00 00            	jmpq	*0x2fe2(%rip)           # 0x4008 <_GLOBAL_OFFSET_TABLE_+0x20>
+    1026: 68 01 00 00 00               	pushq	$0x1
+    102b: e9 d0 ff ff ff               	jmp	0x1000 <.plt>
+
+Disassembly of section .text:
+
+0000000000001030 <f.cold>:
+    1030: 89 e8                        	movl	%ebp, %eax
+    1032: 31 d2                        	xorl	%edx, %edx
+    1034: 89 4c 24 0c                  	movl	%ecx, 0xc(%rsp)
+    1038: f7 f3                        	divl	%ebx
+    103a: 89 c7                        	movl	%eax, %edi
+    103c: e8 df ff ff ff               	callq	0x1020 <note@plt>
+    1041: 8b 4c 24 0c                  	movl	0xc(%rsp), %ecx
+    1045: 83 c1 03                     	addl	$0x3, %ecx
+    1048: 89 cf                        	movl	%ecx, %edi
+    104a: 89 4c 24 0c                  	movl	%ecx, 0xc(%rsp)
+    104e: e8 cd ff ff ff               	callq	0x1020 <note@plt>
+    1053: 8b 4c 24 0c                  	movl	0xc(%rsp), %ecx
+    1057: e9 22 00 00 00               	jmp	0x107e <f+0x1e>
+    105c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000001060 <f>:
+    1060: 55                           	pushq	%rbp
+    1061: 89 fd                        	movl	%edi, %ebp
+    1063: 53                           	pushq	%rbx
+    1064: 89 f3                        	movl	%esi, %ebx
+    1066: 48 83 ec 18                  	subq	$0x18, %rsp
+    106a: e8 a1 ff ff ff               	callq	0x1010 <g@plt>
+    106f: 8d 0c 18                     	leal	(%rax,%rbx), %ecx
+    1072: 81 fb e8 03 00 00            	cmpl	$0x3e8, %ebx            # imm = 0x3E8
+    1078: 0f 87 b2 ff ff ff            	ja	0x1030 <f.cold>
+    107e: 48 83 c4 18                  	addq	$0x18, %rsp
+    1082: 8d 04 89                     	leal	(%rcx,%rcx,4), %eax
+    1085: 5b                           	popq	%rbx
+    1086: 5d                           	popq	%rbp
+    1087: c3                           	retq

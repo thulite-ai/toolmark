@@ -353,12 +353,155 @@ fn a_windows_import_library_names_the_dll() {
     let mut member = vec![0, 0, 0xff, 0xff, 0, 0, 0x4c, 0x01];
     member.resize(20, 0);
     member.extend_from_slice(b"_memcmp\0msvcrt.dll\0");
-    let mut library = b"!<arch>\n".to_vec();
-    let fields = format!("{:<48}{:<10}`\n", "msvcrt.dll/", member.len());
-    library.extend_from_slice(fields.as_bytes());
-    library.extend(member);
+    let library = archive("msvcrt.dll/", &member);
     let path = save(&scratch("symbols-import"), "msvcrt.lib", &library);
     expect_found(&path, &["memcmp", "_memcmp", "msvcrt.dll::*"], &["bcmp"]);
+}
+
+/// An archive with one member.
+fn archive(name: &str, content: &[u8]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    let head = format!("{name:<48}{:<10}`\n", content.len());
+    out.extend(head.as_bytes());
+    out.extend(content);
+    out
+}
+
+/// A universal file with programs for these processors.
+fn universal(programs: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut file = vec![0xca, 0xfe, 0xba, 0xbe];
+    file.extend(u32::try_from(programs.len()).unwrap().to_be_bytes());
+    let mut offset = 0x400;
+    for (processor, bytes) in programs {
+        let size = u32::try_from(bytes.len()).unwrap();
+        for field in [*processor, 0, offset, size, 0] {
+            file.extend(field.to_be_bytes());
+        }
+        offset += size;
+    }
+    file.resize(0x400, 0);
+    for (_, bytes) in programs {
+        file.extend(*bytes);
+    }
+    file
+}
+
+/// A universal file whose list has offsets and sizes of 64 bits.
+fn wide_universal(programs: &[(u32, u32, &[u8])]) -> Vec<u8> {
+    let mut file = vec![0xca, 0xfe, 0xba, 0xbf];
+    file.extend(u32::try_from(programs.len()).unwrap().to_be_bytes());
+    let mut offset = 8 + 32 * programs.len();
+    for (processor, variant, bytes) in programs {
+        file.extend([processor.to_be_bytes(), variant.to_be_bytes()].concat());
+        for field in [offset, bytes.len(), 0] {
+            file.extend(u64::try_from(field).unwrap().to_be_bytes());
+        }
+        offset += bytes.len();
+    }
+    file.extend(programs.iter().flat_map(|(_, _, bytes)| *bytes));
+    file
+}
+
+const INTEL: u32 = 0x0100_0007;
+const APPLE: u32 = 0x0100_000c;
+
+#[test]
+fn a_universal_file_can_hold_programs_and_static_libraries() {
+    let dir = scratch("symbols-universal");
+    let arm = macho(1, &[("_memcmp", 0x01, 0)], None);
+    let mut intel = macho(1, &[("_shared", 0x01, 64)], None);
+    intel[4..8].copy_from_slice(&INTEL.to_le_bytes());
+    let (arm_library, intel_library) = (archive("a.o/", &arm), archive("b.o/", &intel));
+    for (files, label) in [
+        ([&intel, &arm], "mach-o universal (x86_64, arm64)"),
+        (
+            [&intel_library, &arm_library],
+            "mach-o universal (x86_64 ar static archive (1 object member), arm64 ar static archive (1 object member))",
+        ),
+    ] {
+        let file = universal(&[(INTEL, files[0]), (APPLE, files[1])]);
+        let path = save(&dir, "universal", &file);
+        expect_found(&path, &["memcmp", "shared"], &["bcmp"]);
+        // Every program counts, whichever of them the target names.
+        for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            closure(&path, &["--target", target])
+                .expect_exit(0)
+                .expect_text(label)
+                .expect_text(&format!("target: {target}"));
+        }
+        closure(&path, &["--target", "riscv64gc-unknown-linux-gnu"])
+            .expect_exit(2)
+            .expect_text("holds programs for x86_64 and arm64, and the target");
+    }
+    assert_eq!(
+        InputKind::from_artifact_bytes(&universal(&[(APPLE, &arm_library)])),
+        InputKind::StaticArchive
+    );
+    // An archive can hold a universal object, but no deeper nesting is read.
+    let object = universal(&[(INTEL, &intel), (APPLE, &arm)]);
+    let path = save(&dir, "one.a", &archive("u.o/", &object));
+    expect_found(&path, &["memcmp", "shared"], &["bcmp"]);
+    let library = universal(&[(APPLE, &arm_library)]);
+    for deeper in [archive("a.a/", &arm_library), archive("u.a/", &library)] {
+        closure(&save(&dir, "deep.a", &deeper), &[])
+            .expect_exit(2)
+            .expect_text("is not an object file this reader knows");
+    }
+    let deeper = universal(&[(APPLE, &archive("u.o/", &object))]);
+    closure(&save(&dir, "deep", &deeper), &[])
+        .expect_exit(2)
+        .expect_text("is not an object file this reader knows");
+    // The last program is cut off.
+    let cut = &object[..object.len() - 1];
+    closure(&save(&dir, "cut", cut), &[])
+        .expect_exit(2)
+        .expect_text("slice 1 (arm64) runs past the end of the file");
+}
+
+#[test]
+fn the_programs_of_a_universal_file_have_names() {
+    let dir = scratch("symbols-programs");
+    let one = macho(1, &[("_memcmp", 0x01, 0)], None);
+    let two = macho(1, &[("_shared", 0x01, 64)], None);
+    // The top byte of a variant holds flags.
+    let kinds = [
+        (INTEL, 3),
+        (INTEL, 8),
+        (APPLE, 0),
+        (APPLE, 0x8000_0002),
+        (7, 3),
+        (12, 9),
+        (18, 0),
+    ];
+    let mut programs: Vec<(u32, u32, &[u8])> = Vec::new();
+    programs.extend(kinds.map(|(kind, variant)| (kind, variant, &one[..])));
+    programs[6].2 = &two;
+    let path = save(&dir, "wide", &wide_universal(&programs));
+    expect_found(&path, &["memcmp", "shared"], &["bcmp"]);
+    closure(&path, &[]).expect_exit(0).expect_text(
+        "mach-o universal (x86_64, x86_64h, arm64, arm64e, i386, arm, processor type 18)",
+    );
+    // No real file has more than a few, and the rest would not be checked.
+    for (count, exit) in [(32, 0), (33, 2)] {
+        let file = universal(&vec![(APPLE, &one[..]); count]);
+        let run = closure(&save(&dir, "many", &file), &[]);
+        run.expect_exit(exit);
+        if exit == 2 {
+            run.expect_text("lists 33 slices; only the first 32 were read");
+        }
+    }
+    // The first program says what the file is.
+    let library = archive("a.o/", &one);
+    for (first, second, kind) in [
+        (&library, &one, InputKind::StaticArchive),
+        (&one, &library, InputKind::RelocatableObject),
+    ] {
+        let file = universal(&[(APPLE, first), (INTEL, second)]);
+        assert_eq!(InputKind::from_artifact_bytes(&file), kind);
+    }
+    closure(&path, &["--source-lines"])
+        .expect_exit(0)
+        .expect_text("--source-lines: no DWARF line info found");
 }
 
 #[test]
@@ -502,6 +645,17 @@ fn damaged_headers_do_not_keep_the_reader_busy() {
         InputKind::from_artifact_bytes(&circle),
         InputKind::ReplayedListing
     );
+    // Archives in archives, 20,000 deep.
+    let mut nested = Vec::new();
+    for level in (0..20_000_usize).rev() {
+        nested.extend(archive("a.a/", &[]));
+        let size = format!("{:<10}", 68 * level);
+        let at = nested.len() - 12;
+        nested[at..at + 10].copy_from_slice(size.as_bytes());
+    }
+    closure(&save(&dir, "nested.a", &nested), &[])
+        .expect_exit(2)
+        .expect_text("is not an object file this reader knows");
     // Section 0 says how many sections there are when the header has none.
     let mut many = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
     let headers = usize::from(u16::from_le_bytes([many[40], many[41]]));

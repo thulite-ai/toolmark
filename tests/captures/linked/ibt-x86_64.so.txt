@@ -1,0 +1,85 @@
+
+ibt-x86_64.so:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 calls.c
+0000000000001050 l     F .text	0000000000000005 inner
+0000000000000000 l    df *ABS*	0000000000000000 
+0000000000003ef8 l     O .dynamic	0000000000000000 _DYNAMIC
+0000000000002000 l       .eh_frame_hdr	0000000000000000 __GNU_EH_FRAME_HDR
+0000000000003fe8 l     O .got.plt	0000000000000000 _GLOBAL_OFFSET_TABLE_
+0000000000000000         *UND*	0000000000000000 ext
+00000000000010a0 g     F .text	000000000000001a c2
+0000000000001070 g     F .text	0000000000000009 t2
+0000000000000000         *UND*	0000000000000000 ext2
+0000000000001080 g     F .text	0000000000000018 c1
+0000000000001060 g     F .text	000000000000000c t1
+
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE                     VALUE
+0000000000004000 R_X86_64_JUMP_SLOT       ext
+0000000000004008 R_X86_64_JUMP_SLOT       ext2
+
+Disassembly of section .plt:
+
+0000000000001000 <.plt>:
+    1000: ff 35 ea 2f 00 00            	pushq	0x2fea(%rip)            # 0x3ff0 <_GLOBAL_OFFSET_TABLE_+0x8>
+    1006: ff 25 ec 2f 00 00            	jmpq	*0x2fec(%rip)           # 0x3ff8 <_GLOBAL_OFFSET_TABLE_+0x10>
+    100c: 0f 1f 40 00                  	nopl	(%rax)
+    1010: f3 0f 1e fa                  	endbr64
+    1014: 68 00 00 00 00               	pushq	$0x0
+    1019: e9 e2 ff ff ff               	jmp	0x1000 <.plt>
+    101e: 66 90                        	nop
+    1020: f3 0f 1e fa                  	endbr64
+    1024: 68 01 00 00 00               	pushq	$0x1
+    1029: e9 d2 ff ff ff               	jmp	0x1000 <.plt>
+    102e: 66 90                        	nop
+
+Disassembly of section .plt.sec:
+
+0000000000001030 <.plt.sec>:
+    1030: f3 0f 1e fa                  	endbr64
+    1034: ff 25 c6 2f 00 00            	jmpq	*0x2fc6(%rip)           # 0x4000 <_GLOBAL_OFFSET_TABLE_+0x18>
+    103a: 66 0f 1f 44 00 00            	nopw	(%rax,%rax)
+    1040: f3 0f 1e fa                  	endbr64
+    1044: ff 25 be 2f 00 00            	jmpq	*0x2fbe(%rip)           # 0x4008 <_GLOBAL_OFFSET_TABLE_+0x20>
+    104a: 66 0f 1f 44 00 00            	nopw	(%rax,%rax)
+
+Disassembly of section .text:
+
+0000000000001050 <inner>:
+    1050: 8d 44 7f 01                  	leal	0x1(%rdi,%rdi,2), %eax
+    1054: c3                           	retq
+    1055: 66 66 2e 0f 1f 84 00 00 00 00 00     	nopw	%cs:(%rax,%rax)
+
+0000000000001060 <t1>:
+    1060: f3 0f 1e fa                  	endbr64
+    1064: 83 c7 01                     	addl	$0x1, %edi
+    1067: e9 c4 ff ff ff               	jmp	0x1030 <.plt.sec>
+    106c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000001070 <t2>:
+    1070: f3 0f 1e fa                  	endbr64
+    1074: 83 c7 02                     	addl	$0x2, %edi
+    1077: eb d7                        	jmp	0x1050 <inner>
+    1079: 0f 1f 80 00 00 00 00         	nopl	(%rax)
+
+0000000000001080 <c1>:
+    1080: f3 0f 1e fa                  	endbr64
+    1084: 48 83 ec 08                  	subq	$0x8, %rsp
+    1088: 83 c7 01                     	addl	$0x1, %edi
+    108b: e8 a0 ff ff ff               	callq	0x1030 <.plt.sec>
+    1090: 48 83 c4 08                  	addq	$0x8, %rsp
+    1094: 83 c0 01                     	addl	$0x1, %eax
+    1097: c3                           	retq
+    1098: 0f 1f 84 00 00 00 00 00      	nopl	(%rax,%rax)
+
+00000000000010a0 <c2>:
+    10a0: f3 0f 1e fa                  	endbr64
+    10a4: 83 ff 07                     	cmpl	$0x7, %edi
+    10a7: 74 07                        	je	0x10b0 <c2+0x10>
+    10a9: 89 f8                        	movl	%edi, %eax
+    10ab: c3                           	retq
+    10ac: 0f 1f 40 00                  	nopl	(%rax)
+    10b0: be 03 00 00 00               	movl	$0x3, %esi
+    10b5: e9 86 ff ff ff               	jmp	0x1040 <.plt.sec+0x10>

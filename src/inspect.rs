@@ -6,21 +6,23 @@
 //! [`crate::rules::check`] the same [`Body`] model.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::Path;
 
 mod follow;
+mod linked;
+mod steps;
 
 use follow::{Code, Root, follow};
+use linked::Linked;
 
 use crate::asm::{self, AsmFunction};
-use crate::binsym::{self, BinaryKind, BinarySymbol, BinarySymbols};
+use crate::binsym::{self, BinaryKind, BinarySymbol, BinarySymbols, CodeMap};
 use crate::demangle::{display, plain_target, spellings};
 use crate::model::{Arch, Body, Format, InputKind, Insn, Mode};
-use crate::objdump::{self, Decoded, Range, RangeDump, Symbol};
+use crate::objdump::{self, Artifact, Range, RangeDump};
 use crate::policy::{Policy, Selector, SymbolRule, glob_match};
 use crate::report::{Input, Report, SymbolReport, count};
-use crate::rules::{self, BranchKind, Check, Finding};
+use crate::rules::{self, Check, Finding};
 use crate::sha256;
 use crate::split::{self, Tie};
 
@@ -237,11 +239,17 @@ fn select(candidates: &[Candidate], selector: &Selector) -> Vec<usize> {
     let mut found: Vec<(usize, &Candidate)> = matching
         .filter(|(_, candidate)| candidate.matches(selector))
         .collect();
-    let names: BTreeSet<(&str, &str)> = found.iter().flat_map(|(_, c)| c.names()).collect();
-    found.retain(|(_, candidate)| {
-        !candidate
-            .origins()
-            .any(|(origin, tie)| tie == Tie::Part && names.contains(&origin))
+    let mut names: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (idx, candidate) in &found {
+        for name in candidate.names() {
+            names.entry(name).or_default().push(*idx);
+        }
+    }
+    found.retain(|(idx, candidate)| {
+        !candidate.origins().any(|(origin, tie)| {
+            let whole = names.get(&origin).into_iter().flatten();
+            tie == Tie::Part && whole.into_iter().any(|other| other != idx)
+        })
     });
     found.into_iter().map(|(idx, _)| idx).collect()
 }
@@ -411,6 +419,28 @@ fn runs_past_end(shown: &str, insn: &Insn) -> String {
     )
 }
 
+/// Some rules know a routine by its name, such as `memcmp`. Says so when the
+/// file does not name the code that a function calls.
+fn note_unnamed_calls(report: &mut Report, shown: &str, code: &Code) {
+    let mut sites = code
+        .unnamed
+        .iter()
+        .filter_map(|at| code.body.insns.get(*at));
+    let Some(first) = sites.next() else { return };
+    let more = match sites.count() {
+        0 => String::new(),
+        more => format!(" and {}", count(more, "more call")),
+    };
+    let note = format!(
+        "{shown}: {}: `{}`{more} goes to code without a name, so no rule can tell whether it is a routine such as memcmp",
+        first.at,
+        first.text()
+    );
+    if !report.warnings.contains(&note) {
+        report.warnings.push(note);
+    }
+}
+
 /// Applies the policy to the functions that `pairs` selected: pairs of an index
 /// into the policy and one into `candidates`. `code_of` reads the code of a
 /// candidate or says why it cannot be read completely.
@@ -437,12 +467,17 @@ fn judge(
             continue;
         };
         match code {
-            Ok(code) => selected.push(Selected {
-                cand_idx: *idx,
-                rule,
-                candidate,
-                body: &code.body,
-            }),
+            Ok(code) => {
+                if rule.has_ct_rules() {
+                    note_unnamed_calls(report, &candidate.shown(format, &rule.selector), code);
+                }
+                selected.push(Selected {
+                    cand_idx: *idx,
+                    rule,
+                    candidate,
+                    body: &code.body,
+                });
+            }
             Err(problems) if broken.insert(*idx) => {
                 let shown = candidate.shown(format, &rule.selector);
                 for problem in problems {
@@ -673,16 +708,23 @@ pub fn inspect_asm(
         audit_symbol_closure(policy, &symbols, "assembly", &mut report);
     }
 
+    let known = functions.iter().zip(0_usize..);
+    let known: BTreeMap<(usize, usize), usize> = known.map(|(found, idx)| (*found, idx)).collect();
     let pairs = plan(policy, &candidates, &mut report);
     judge(policy, &mut report, format, &candidates, &pairs, |idx| {
         let found = functions
             .get(idx)
-            .and_then(|(file, piece)| Some(read.get(*file)?.function(*piece)));
-        let Some(AsmFunction { body, problems }) = found else {
+            .and_then(|(file, piece)| Some((*file, read.get(*file)?.function(*piece))));
+        let Some((file, function)) = found else {
             return Err(vec![
                 "the function was not found in the assembly".to_owned(),
             ]);
         };
+        let AsmFunction {
+            body,
+            callees,
+            problems,
+        } = function;
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -692,9 +734,12 @@ pub fn inspect_asm(
                 body.place
             )]);
         }
+        let callees = callees.into_iter();
+        let callees = callees.filter_map(|(at, piece)| Some((at, *known.get(&(file, piece))?)));
         Ok(Code {
             body,
-            callees: BTreeMap::new(),
+            callees: callees.collect(),
+            unnamed: Vec::new(),
         })
     });
     Ok(finish(report))
@@ -709,6 +754,17 @@ fn host_triple() -> Option<String> {
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(|host| host.trim().to_owned())
+}
+
+/// The target of a linked run, and what says so.
+fn target_of_run(given: Option<&str>) -> Result<(String, &'static str), String> {
+    if let Some(target) = given {
+        return Ok((target.to_owned(), "given with --target"));
+    }
+    let host = host_triple().ok_or(
+        "no --target was given and the host triple could not be read from `rustc -vV`; pass --target",
+    )?;
+    Ok((host, "the host of rustc; pass --target to state it"))
 }
 
 /// Inspects a final linked artifact (an executable, a shared or static
@@ -806,10 +862,7 @@ fn inspect_binary_symbols_only(
         note_unnamed(policy, &mut report, STRIPPED_ELF);
     }
     if source_lines {
-        report.warnings.push(
-            "--source-lines: no DWARF line info found; set [profile.release] debug = \"line-tables-only\""
-                .to_owned(),
-        );
+        report.warnings.push(NO_SOURCE_LINES.to_owned());
     }
     let audited: Vec<AuditedSymbol> = parsed
         .symbols
@@ -819,6 +872,9 @@ fn inspect_binary_symbols_only(
     audit_symbol_closure(policy, &audited, "symbol table", &mut report);
     Ok(finish(report))
 }
+
+const NO_SOURCE_LINES: &str =
+    "--source-lines: no DWARF line info found; set [profile.release] debug = \"line-tables-only\"";
 
 const STRIPPED_ELF: &str = "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols";
 
@@ -833,12 +889,6 @@ fn note_unnamed(policy: &Policy, report: &mut Report, note: &str) {
             "{note}, so forbid_symbols cannot be verified. Inspect the file before it is stripped, or set allow_stripped = true (--allow-stripped) to check imports and exports only"
         ));
     }
-}
-
-/// Whether `symbol` marks a place where code and data meet (`$x`, `$d`) and
-/// names neither.
-fn is_mark(arch: Arch, symbol: &Symbol) -> bool {
-    arch != Arch::X86_64 && !symbol.is_function && binsym::is_mapping_symbol(&symbol.name)
 }
 
 /// A symbol the reader could not read, or that has no name, may be the one a
@@ -874,6 +924,10 @@ pub(crate) fn inspect_artifact(
 ) -> Result<Report, String> {
     let mut gaps = binsym::Gaps::default();
     let bin_syms = binsym::parse_checked(&bytes, &mut gaps);
+    let programs = binsym::programs(&bytes).filter(|_| bin_syms.is_some());
+    if let (Some(programs), Some(target)) = (&programs, target) {
+        programs.of(target)?;
+    }
     let closure_rules = !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty();
     if policy.symbols.is_empty()
         && closure_rules
@@ -897,40 +951,44 @@ pub(crate) fn inspect_artifact(
 
     let objdump = objdump::find(objdump_path)?;
     let version = objdump::version(&objdump)?;
+    let (target, target_note) = target_of_run(target)?;
+    let mut facts = vec![format!("target source: {target_note}")];
+    let mut source = Artifact::File(artifact);
+    let mut code = bytes.as_slice();
+    if let Some(programs) = &programs {
+        let (program, bytes) = programs.of(&target)?;
+        facts.push(format!(
+            "universal file: holds programs for {}, and the instructions of the one for {} were read",
+            programs.names(),
+            program.name
+        ));
+        input_kind = InputKind::from_artifact_bytes(bytes);
+        (source, code) = (Artifact::Program(bytes), bytes);
+    }
     if version.to_ascii_lowercase().contains("replay") {
         input_kind = InputKind::ReplayedListing;
     }
-    let symbols = objdump::capture(&objdump, &["--syms"], Some(artifact))?;
+    let symbols = objdump::print(&objdump, &["--syms"], Some(source))?;
     // Only dynamically linked files have these; a failure here loses the
     // names of calls through table slots, which can only make a wipe floor
     // harder to meet.
-    let (dynamic, dynamic_note) =
-        match objdump::capture(&objdump, &["--dynamic-reloc"], Some(artifact)) {
-            Ok(text) => (text, "read"),
-            Err(_) => (String::new(), "none readable"),
-        };
-    let (target, target_note) = match target {
-        Some(target) => (target.to_owned(), "given with --target"),
-        None => (
-            host_triple().ok_or_else(|| {
-                "no --target was given and the host triple could not be read from `rustc -vV`; pass --target".to_owned()
-            })?,
-            "the host of rustc; pass --target to state it",
-        ),
+    let (dynamic, dynamic_note) = match objdump::print(&objdump, &["--dynamic-reloc"], Some(source))
+    {
+        Ok(text) => (text, "read"),
+        Err(_) => (String::new(), "none readable"),
     };
     let disasm_args = if source_lines {
         objdump::DISASSEMBLE_SOURCE_LINE_ARGS
     } else {
         objdump::DISASSEMBLE_ARGS
     };
-    let facts = vec![
-        format!("target source: {target_note}"),
-        format!("disassembler: {} ({version})", objdump.display()),
-        format!(
-            "disassembler runs: --syms, --dynamic-reloc ({dynamic_note}), {}",
-            disasm_args.join(" ")
-        ),
-    ];
+    let map = target_arch(&target)
+        .map_or_else(|_| CodeMap::default(), |arch| binsym::code_map(code, arch));
+    facts.push(format!("disassembler: {} ({version})", objdump.display()));
+    facts.push(format!(
+        "disassembler runs: --syms, --dynamic-reloc ({dynamic_note}), {}",
+        disasm_args.join(" ")
+    ));
     let mut report = inspect_linked_text_internal(
         policy,
         policy_path,
@@ -940,22 +998,16 @@ pub(crate) fn inspect_artifact(
         facts,
         &symbols,
         &dynamic,
-        bin_syms.as_ref(),
-        |ranges| objdump::disassemble_with_source_lines(&objdump, artifact, ranges, source_lines),
+        (bin_syms.as_ref(), map),
+        |ranges| objdump::list(&objdump, source, ranges, source_lines),
     )?;
     if closure_rules {
         report_gaps(policy, &mut report, &gaps);
     }
     if source_lines && !report.symbols.is_empty() {
-        let has_source_lines = report
-            .symbols
-            .iter()
-            .any(|sym| sym.body.insns.iter().any(|i| i.source_file.is_some()));
-        if !has_source_lines {
-            report.warnings.push(
-                "--source-lines: no DWARF line info found; set [profile.release] debug = \"line-tables-only\""
-                    .to_owned(),
-            );
+        let mut insns = report.symbols.iter().flat_map(|sym| &sym.body.insns);
+        if !insns.any(|insn| insn.source_file.is_some()) {
+            report.warnings.push(NO_SOURCE_LINES.to_owned());
         }
     }
     report.disassembler = Some(crate::report::Disassembler {
@@ -990,7 +1042,8 @@ fn infer_text_input_kind(path: &str, members: usize) -> InputKind {
 /// The linked inspection on text `llvm-objdump` already printed: `symbols`
 /// from `--syms`, `dynamic` from `--dynamic-reloc` (may be empty), and
 /// `disassemble`, which returns the instructions of the ranges it is given
-/// (see [`objdump::parse_disassembly`]).
+/// (see [`objdump::parse_disassembly`]). It runs again when a function turns
+/// out to go on in code that was not listed.
 ///
 /// # Errors
 /// As [`inspect_linked`].
@@ -1006,7 +1059,7 @@ pub fn inspect_linked_text(
     facts: Vec<String>,
     symbols: &str,
     dynamic: &str,
-    disassemble: impl FnOnce(&[Range]) -> Result<Vec<RangeDump>, String>,
+    disassemble: impl FnMut(&[Range]) -> Result<Vec<RangeDump>, String>,
 ) -> Result<Report, String> {
     let table = objdump::parse_symbol_table(symbols)?;
     let input_kind = infer_text_input_kind(&input.path, table.members);
@@ -1040,7 +1093,7 @@ pub fn inspect_linked_text_with_kind(
     facts: Vec<String>,
     symbols: &str,
     dynamic: &str,
-    disassemble: impl FnOnce(&[Range]) -> Result<Vec<RangeDump>, String>,
+    disassemble: impl FnMut(&[Range]) -> Result<Vec<RangeDump>, String>,
 ) -> Result<Report, String> {
     inspect_linked_text_internal(
         policy,
@@ -1051,7 +1104,7 @@ pub fn inspect_linked_text_with_kind(
         facts,
         symbols,
         dynamic,
-        None,
+        (None, CodeMap::default()),
         disassemble,
     )
 }
@@ -1070,8 +1123,8 @@ fn inspect_linked_text_internal(
     facts: Vec<String>,
     symbols: &str,
     dynamic: &str,
-    bin_syms: Option<&BinarySymbols>,
-    disassemble: impl FnOnce(&[Range]) -> Result<Vec<RangeDump>, String>,
+    (bin_syms, map): (Option<&BinarySymbols>, CodeMap),
+    mut disassemble: impl FnMut(&[Range]) -> Result<Vec<RangeDump>, String>,
 ) -> Result<Report, String> {
     let arch = target_arch(target)?;
     let table = objdump::parse_symbol_table(symbols)?;
@@ -1115,7 +1168,7 @@ fn inspect_linked_text_internal(
     if !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty() {
         let mut audited: Vec<AuditedSymbol> = Vec::new();
         for sym in &table.symbols {
-            if !is_mark(arch, sym) {
+            if !objdump::is_mark(arch, sym) {
                 audited.push(AuditedSymbol {
                     raw: sym.name.clone(),
                     module: None,
@@ -1144,270 +1197,159 @@ fn inspect_linked_text_internal(
         audit_symbol_closure(policy, &audited, "symbol table", &mut report);
     }
 
-    // Functions that share member, section and address share one body.
-    let mut groups: BTreeMap<(&str, &str, u64), Vec<&Symbol>> = BTreeMap::new();
-    let mut addresses: BTreeMap<(&str, &str), Vec<u64>> = BTreeMap::new();
-    for symbol in &table.symbols {
-        if symbol.is_function {
-            groups
-                .entry((&symbol.member, &symbol.section, symbol.address))
-                .or_default()
-                .push(symbol);
-        }
-        if !is_mark(arch, symbol) && symbol.section != "*UND*" {
-            addresses
-                .entry((&symbol.member, &symbol.section))
-                .or_default()
-                .push(symbol.address);
-        }
-    }
-    for list in addresses.values_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
     if policy.symbols.is_empty() {
         return Ok(finish(report));
     }
-    if groups.is_empty() {
+    let mut linked = Linked::new(arch, format, input_kind, &table, slots, map);
+    if linked.functions.is_empty() {
         report.errors.push(
             "the artifact's symbol table names no function (is it stripped?), so no code can be attributed to a symbol"
                 .to_owned(),
         );
         return Ok(finish(report));
     }
-
-    let mut candidates = Vec::with_capacity(groups.len());
-    let mut all_ranges = Vec::with_capacity(groups.len());
-    let mut end_notes = Vec::with_capacity(groups.len());
-    for ((member, section, start), members) in &groups {
-        let size = members.iter().filter_map(|symbol| symbol.size).max();
-        let (end, note) = if let Some(size) = size {
-            (start.checked_add(size), "size from the symbol table")
-        } else {
-            let next = addresses.get(&(*member, *section)).and_then(|list| {
-                let after = list.partition_point(|address| address <= start);
-                list.get(after).copied()
-            });
-            match next {
-                Some(next) => (Some(next), "up to the next symbol"),
-                None => (None, "up to the end of the section"),
-            }
-        };
-        let mut place = format!("0x{start:x} in {section}");
-        if !member.is_empty() {
-            let _ = write!(place, " of {member}");
-        }
-        candidates.push(Candidate::new(
-            members.iter().map(|symbol| symbol.name.clone()).collect(),
-            format,
-            member,
-            place,
-        ));
-        all_ranges.push(Range {
-            member: (*member).to_owned(),
-            section: (*section).to_owned(),
-            start: *start,
-            end,
-        });
-        end_notes.push(note);
-    }
-
+    let candidates: Vec<Candidate> = linked
+        .functions
+        .iter()
+        .map(|function| {
+            let names = function.names.iter().map(|name| (*name).to_owned());
+            let member = &function.range.member;
+            Candidate::new(names.collect(), format, member, function.place())
+        })
+        .collect();
     let pairs = plan(policy, &candidates, &mut report);
-    let any_follow = pairs.iter().any(|(rule_idx, _)| {
-        policy
-            .symbols
-            .get(*rule_idx)
-            .is_some_and(|rule| rule.follow_calls)
-    });
-    let wanted: Vec<usize> = if any_follow {
-        // Disassemble all function ranges in the single streaming pass so
-        // transitive follow_calls targets decode on demand without re-running objdump.
+    let rules = || pairs.iter().filter_map(|(idx, _)| policy.symbols.get(*idx));
+    let wanted: BTreeSet<usize> = if rules().any(|rule| rule.follow_calls) {
+        // Any function can be called, and one run of the disassembler for all
+        // of them is faster than one for each.
         (0..candidates.len()).collect()
     } else {
-        let mut list: Vec<usize> = pairs.iter().map(|(_, idx)| *idx).collect();
-        list.sort_unstable();
-        list.dedup();
-        list
+        let selected: Vec<usize> = pairs.iter().map(|(_, idx)| *idx).collect();
+        linked.first(&selected, rules().any(SymbolRule::has_ct_rules))
     };
-    let ranges: Vec<Range> = wanted
-        .iter()
-        .filter_map(|idx| all_ranges.get(*idx).cloned())
-        .collect();
-    let dumps = if ranges.is_empty() {
-        Vec::new()
-    } else {
-        disassemble(&ranges)?
-    };
-    let dump_pos: BTreeMap<usize, usize> = wanted
-        .iter()
-        .enumerate()
-        .map(|(pos, idx)| (*idx, pos))
-        .collect();
-
+    linked.load(wanted, &mut disassemble)?;
     judge(policy, &mut report, format, &candidates, &pairs, |idx| {
-        let dumped = dump_pos.get(&idx);
-        let body = match (
-            candidates.get(idx),
-            dumped.and_then(|pos| ranges.get(*pos)),
-            end_notes.get(idx),
-            dumped.and_then(|pos| dumps.get(*pos)),
-        ) {
-            (Some(candidate), Some(range), Some(note), Some(dump)) => {
-                linked_body(arch, candidate, range, note, dump, &slots)?
-            }
-            _ => {
-                return Err(vec![
-                    "the disassembler returned nothing for the symbol's range".to_owned(),
-                ]);
-            }
-        };
-        Ok(Code {
-            body,
-            callees: BTreeMap::new(),
-        })
+        linked.code(idx, &mut disassemble)
     });
     Ok(finish(report))
 }
 
-/// Builds the body of one symbol from the instructions inside its range, or
-/// says why the range was not read completely.
-fn linked_body(
-    arch: Arch,
-    candidate: &Candidate,
-    range: &Range,
-    end_note: &str,
-    dump: &RangeDump,
-    slots: &BTreeMap<u64, String>,
-) -> Result<Body, Vec<String>> {
-    let place = &candidate.place;
-    let Some(first) = dump.insns.first() else {
-        return Err(vec![format!(
-            "unmapped symbol range: the disassembly has no instructions at {place}"
-        )]);
-    };
-    let mut problems = dump.problems.clone();
-    if dump.listings > 1 {
-        problems.push(format!(
-            "ambiguous symbol range: section {} is listed {} times with code at this address",
-            range.section, dump.listings
-        ));
-    }
-    if first.address != range.start {
-        problems.push(format!(
-            "incomplete decode: the first instruction is at 0x{:x}, the symbol starts at 0x{:x}",
-            first.address, range.start
-        ));
-    }
-    let mut cursor = first.address;
-    for insn in &dump.insns {
-        if insn.address != cursor {
-            problems.push(format!(
-                "incomplete decode: nothing was disassembled between 0x{cursor:x} and 0x{:x}",
-                insn.address
-            ));
-        }
-        cursor = insn.address.saturating_add(insn.len);
-    }
-    if let Some(end) = range.end
-        && cursor != end
-    {
-        problems.push(format!(
-            "incomplete decode: the instructions end at 0x{cursor:x}, the symbol ends at 0x{end:x} ({end_note})"
-        ));
-    }
-    if !problems.is_empty() {
-        return Err(problems);
+#[cfg(test)]
+mod tests {
+    use super::inspect_linked_text_internal;
+    use crate::binsym::{CodeMap, code_map, library};
+    use crate::model::{Arch, InputKind};
+    use crate::objdump::parse_disassembly;
+    use crate::policy::Policy;
+    use crate::report::{Input, Report, Verdict};
+
+    /// Judges what `llvm-objdump` printed for a finished macOS file.
+    fn inspect(target: &str, entry: &str, listing: &str, map: CodeMap) -> Report {
+        let policy = format!("version=1\n[[symbol]]\n{entry}\n");
+        let policy = Policy::parse(policy.as_bytes()).unwrap();
+        let input = Input {
+            path: "probe".to_owned(),
+            sha256: String::new(),
+        };
+        let code = listing.find("Disassembly of section").unwrap();
+        let head = listing.lines().find(|line| !line.is_empty()).unwrap();
+        let code_text = format!("{head}\n{}", &listing[code..]);
+        inspect_linked_text_internal(
+            &policy,
+            "policy",
+            target,
+            InputKind::SharedLibrary,
+            input,
+            Vec::new(),
+            &listing[..code],
+            "",
+            (None, map),
+            |ranges| parse_disassembly(code_text.as_bytes(), ranges),
+        )
+        .unwrap()
     }
 
-    let index_of = |address: u64| {
-        dump.insns
-            .binary_search_by_key(&address, |insn| insn.address)
-            .ok()
-    };
-    let mut insns: Vec<Insn> = dump
-        .insns
-        .iter()
-        .map(|decoded| convert(arch, decoded, slots))
-        .collect();
-    for (insn, decoded) in insns.iter_mut().zip(&dump.insns) {
-        let branches = rules::takes_code_target(arch, &insn.mnemonic);
-        if !branches || insn.target_symbol.is_some() {
-            continue;
-        }
-        if let Some(address) = decoded.target_address
-            && address >= range.start
-            && address < cursor
-        {
-            insn.target_local = index_of(address);
-        } else if let Some(note) = &decoded.target_note
-            && !note.contains("+0x")
-        {
-            insn.target_symbol = Some(note.clone());
-        }
-    }
-    let mut join_points: BTreeSet<usize> =
-        insns.iter().filter_map(|insn| insn.target_local).collect();
-    // A jump through a register can land anywhere in the body.
-    if insns
-        .iter()
-        .any(|insn| rules::branch_kind(arch, insn) == Some(BranchKind::IndirectJump))
-    {
-        join_points = (0..insns.len()).collect();
-    }
-    let bytes = cursor.saturating_sub(range.start);
-    Ok(Body {
-        symbol: candidate.raw.first().cloned().unwrap_or_default(),
-        aliases: candidate.raw.iter().skip(1).cloned().collect(),
-        place: format!(
-            "0x{:x}..0x{cursor:x} ({bytes} bytes, {} instructions, {end_note}) in {}{}",
-            range.start,
-            insns.len(),
-            range.section,
-            if range.member.is_empty() {
-                String::new()
-            } else {
-                format!(" of {}", range.member)
+    /// The listings are for `tests/captures/linked/macos.ll`, built by `llc` and
+    /// `ld64.lld`. The stubs and slots are where that linker put them.
+    #[test]
+    fn a_call_in_a_finished_macos_file_has_the_name_of_its_import() {
+        let names = ["_memcmp", "___udivti3"];
+        for (arch, target, listing, stubs, slots) in [
+            (
+                Arch::Aarch64,
+                "aarch64-apple-darwin",
+                include_str!("../tests/captures/linked/macos-arm64.dylib.txt"),
+                (0x540, 12),
+                0x7ff8,
+            ),
+            (
+                Arch::X86_64,
+                "x86_64-apple-darwin",
+                include_str!("../tests/captures/linked/macos-x86_64.dylib.txt"),
+                (0x52c, 6),
+                0x2ff8,
+            ),
+        ] {
+            let map = || code_map(&library(arch, &names, stubs, slots), arch);
+            for (entry, rule, callee) in [
+                (
+                    "name='tag_eq'\nno_branches=true",
+                    "forbid_vt_compare",
+                    names[0],
+                ),
+                (
+                    "name='reduce'\nforbid_division=true",
+                    "forbid_division",
+                    names[1],
+                ),
+            ] {
+                let report = inspect(target, entry, listing, map());
+                assert_eq!(report.verdict(), Verdict::RuleFailure, "{report:?}");
+                assert_eq!(report.failures[0].rule, rule);
+                let mut insns = report.symbols[0].body.insns.iter();
+                assert!(insns.any(|insn| insn.target_symbol.as_deref() == Some(callee)));
+                // Without the map, the report says that a name is missing.
+                let report = inspect(target, entry, listing, CodeMap::default());
+                assert_eq!(report.verdict(), Verdict::Pass, "{report:?}");
+                assert_eq!(report.warnings.len(), 1, "{report:?}");
             }
-        ),
-        insns,
-        parts: Vec::new(),
-        join_points,
-        barriers: 0,
-    })
-}
+        }
+    }
 
-fn convert(arch: Arch, decoded: &Decoded, slots: &BTreeMap<u64, String>) -> Insn {
-    let mut insn = Insn {
-        at: format!("0x{:x}", decoded.address),
-        mnemonic: decoded.mnemonic.clone(),
-        operands: decoded.operands.clone(),
-        source_file: decoded.source_file.clone(),
-        source_line: decoded.source_line,
-        ..Insn::default()
-    };
-    let branches = rules::takes_code_target(arch, &insn.mnemonic);
-    for (kind, symbol) in &decoded.relocs {
-        if kind.contains("GOT") {
-            insn.slot_symbol = Some(symbol.clone());
-        } else if branches && insn.target_symbol.is_none() {
-            // In an object file the operand is a placeholder and the
-            // relocation names the real target.
-            insn.target_symbol = Some(symbol.clone());
+    #[test]
+    fn a_macos_file_lists_functions_without_a_name() {
+        let listing = "f.dylib:\tfile format mach-o 64-bit x86-64\n\nSYMBOL TABLE:\n\
+            0000000000000010 g     F __TEXT,__text _f\n\n\
+            Disassembly of section __TEXT,__text:\n\n\
+            0000000000000010 <_f>:\n  10: eb 0e \tjmp\t0x20 <_f+0x10>\n\
+            12: 66 2e 0f 1f 84 00 00 00 00 00 0f 1f 40 00 \tnop\n\
+            20: f7 f1 \tdivl\t%ecx\n  22: c3 \tretq\n";
+        let entry = "name='f'\nforbid_division=true";
+        let judge_with = |listing: &str, starts: Vec<u64>| {
+            let map = CodeMap {
+                starts,
+                ..CodeMap::default()
+            };
+            inspect("x86_64-apple-darwin", entry, listing, map)
+        };
+        let judge = |starts| judge_with(listing, starts);
+        // The division belongs to `_f` only as far as anyone can tell.
+        let report = judge(Vec::new());
+        assert_eq!(report.verdict(), Verdict::RuleFailure, "{report:?}");
+        let report = judge(vec![0x10, 0x20]);
+        assert_eq!(report.verdict(), Verdict::Pass, "{report:?}");
+        assert_eq!(report.warnings.len(), 1, "{report:?}");
+        assert!(
+            report.symbols[0].place.contains("up to the next function"),
+            "{report:?}"
+        );
+        // The nearest end counts, from either list.
+        for (at, end) in [(0x22, "function"), (0x12, "symbol")] {
+            let symbol = format!("{at:016x} g     F __TEXT,__text _g\n\nDisassembly");
+            let listing = listing.replacen("\nDisassembly", &symbol, 1);
+            let report = judge_with(&listing, vec![0x10, 0x20]);
+            let place = &report.symbols[0].place;
+            assert!(place.contains(&format!("up to the next {end}")), "{place}");
         }
     }
-    if insn.slot_symbol.is_none() && insn.operands.contains("(%rip)") {
-        if let Some(symbol) = decoded
-            .comment_address
-            .and_then(|address| slots.get(&address))
-        {
-            insn.slot_symbol = Some(symbol.clone());
-        } else if let Some(name) = decoded
-            .comment_note
-            .as_deref()
-            .and_then(|note| note.strip_suffix("$got"))
-        {
-            insn.slot_symbol = Some(name.to_owned());
-        }
-    }
-    insn
 }

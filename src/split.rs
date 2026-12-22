@@ -37,6 +37,28 @@ pub(crate) fn tie(function: &str, name: &str) -> Option<Tie> {
     origins(name).find_map(|(origin, tie)| (origin == function).then_some(tie))
 }
 
+/// The function that a helper of the linker leads to. A call on AArch64 reaches
+/// 128 MB. The linker sends one that goes further through a few instructions of
+/// its own, which it names after the function: LLD `__AArch64ADRPThunk_f` and
+/// on macOS `f.thunk.0`, GNU ld `__f_veneer`, the linker of Xcode `f.island.2`.
+pub(crate) fn beyond(helper: &str) -> Option<&str> {
+    let lld = || Some(helper.strip_prefix("__AArch64")?.split_once("Thunk_")?.1);
+    let gnu = || {
+        let name = helper.strip_prefix("__")?.strip_suffix("_veneer")?;
+        Some(name.strip_suffix("_bti").unwrap_or(name))
+    };
+    let macos = || {
+        let name = helper.trim_end_matches(|c: char| c.is_ascii_digit());
+        let numbered = name.strip_suffix(".thunk.");
+        let numbered = numbered.or_else(|| name.strip_suffix(".island."));
+        numbered.or_else(|| helper.strip_suffix(".island"))
+    };
+    lld()
+        .or_else(gnu)
+        .or_else(macos)
+        .filter(|name| !name.is_empty())
+}
+
 /// Whether `name` is code that LLVM took out of several functions because they
 /// all hold it. Each of them calls it.
 pub(crate) fn shared(name: &str) -> bool {
@@ -46,7 +68,7 @@ pub(crate) fn shared(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tie, origins, shared, tie};
+    use super::{Tie, beyond, origins, shared, tie};
 
     #[test]
     fn a_suffix_says_what_the_compiler_did() {
@@ -74,5 +96,38 @@ mod tests {
         }
         assert!(shared("OUTLINED_FUNCTION_12") && shared("_OUTLINED_FUNCTION_0"));
         assert!(!shared("f"));
+    }
+
+    #[test]
+    fn a_helper_of_the_linker_has_the_name_of_what_it_leads_to() {
+        for (helper, function) in [
+            ("__AArch64ADRPThunk_memcmp", "memcmp"),
+            ("__AArch64AbsLongThunk_a.thunk", "a.thunk"),
+            ("__AArch64AbsXOLongThunk__R1f", "_R1f"),
+            ("__AArch64BTIThunk_f", "f"),
+            ("__memcmp_veneer", "memcmp"),
+            ("___f_bti_veneer", "_f"),
+            ("_memcmp.thunk.0", "_memcmp"),
+            ("_f.island", "_f"),
+            ("_f.island.12", "_f"),
+        ] {
+            assert_eq!(beyond(helper), Some(function), "{helper}");
+        }
+        for other in [
+            "memcmp",
+            "f.thunk",
+            "f.thunk.x",
+            "f_veneer",
+            "__f",
+            "___veneer",
+            "__veneer",
+            ".island",
+            ".thunk.0",
+            "__AArch64ADRPThunk_",
+            "__AArch64_f",
+            "island.1",
+        ] {
+            assert_eq!(beyond(other), None, "{other}");
+        }
     }
 }

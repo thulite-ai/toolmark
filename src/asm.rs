@@ -112,6 +112,9 @@ pub(crate) fn ambiguous_x86(mnemonic: &str, operands: &str) -> bool {
 pub struct AsmFunction {
     /// The instructions and where they are.
     pub body: Body,
+    /// The calls and jumps to functions that only this file can use, and which
+    /// of its functions each one reaches.
+    pub(crate) callees: Vec<(usize, usize)>,
     /// Reasons the body cannot be trusted to be complete.
     pub problems: Vec<String>,
 }

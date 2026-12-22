@@ -6,8 +6,14 @@
 //! and WebAssembly import/export/`name` sections without external crates.
 
 mod functions;
+mod imports;
+mod universal;
 
 use self::functions::Named;
+#[cfg(test)]
+pub(crate) use self::imports::tests::library;
+pub(crate) use self::imports::{CodeMap, code_map};
+pub(crate) use self::universal::programs;
 use crate::model::{Arch, Format, InputKind, coff_header};
 use crate::report::count;
 
@@ -62,7 +68,8 @@ pub struct BinarySymbols {
     pub input_kind: InputKind,
     /// Format string for report `facts`.
     pub format_label: String,
-    /// Architecture when known to toolmark's instruction model.
+    /// Architecture when known to toolmark's instruction model. None for a
+    /// universal file with programs for several architectures.
     pub arch: Option<Arch>,
     /// Symbol naming convention (`Format::MachO` strips one leading `_`).
     /// 32-bit Windows objects have it too. Import and export tables do not.
@@ -140,9 +147,21 @@ pub(crate) fn is_mapping_symbol(name: &str) -> bool {
 
 /// [`parse`], and also lists what could not be read.
 pub(crate) fn parse_checked(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
-    if bytes.starts_with(b"!<arch>\n") {
-        return Some(parse_archive(bytes, gaps));
+    if is_archive(bytes) {
+        return Some(parse_archive(bytes, gaps, true));
     }
+    if universal::is_universal(bytes) {
+        return parse_universal(bytes, gaps, true);
+    }
+    parse_object(bytes, gaps)
+}
+
+fn is_archive(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"!<arch>\n")
+}
+
+/// Reads a file that holds no other file.
+fn parse_object(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     if bytes.starts_with(b"\x7fELF") {
         return parse_elf(bytes, gaps);
     }
@@ -239,7 +258,10 @@ fn archive_member<'a>(field: &str, long_names: &[u8], member: &'a [u8]) -> (Stri
     (short.unwrap_or(field).to_owned(), member)
 }
 
-fn parse_archive(bytes: &[u8], gaps: &mut Gaps) -> BinarySymbols {
+/// Reads the members of an archive, also universal files if `universal` is set.
+/// Files in files in files only come from someone who wants to exhaust the
+/// reader.
+fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbols {
     let mut pos = 8_usize; // after "!<arch>\n"
     let mut symbols = Vec::new();
     let mut arch = None;
@@ -285,7 +307,12 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps) -> BinarySymbols {
         if is_index || (name == "lib.rmeta" && content.starts_with(b"rust")) {
             continue;
         }
-        let Some(parsed) = parse_checked(content, gaps) else {
+        let parsed = if universal && universal::is_universal(content) {
+            parse_universal(content, gaps, false)
+        } else {
+            parse_object(content, gaps)
+        };
+        let Some(parsed) = parsed else {
             let what = if content.starts_with(b"BC\xc0\xde")
                 || content.starts_with(b"\xde\xc0\x17\x0b")
             {
@@ -587,50 +614,49 @@ fn elf_jumps(
 fn is_macho_magic(bytes: &[u8]) -> bool {
     matches!(
         bytes.get(0..4),
-        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf] | [0xca, 0xfe, 0xba, 0xbe | 0xbf])
+        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf])
     )
 }
 
-fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
-    // A universal file lists its slices with 32-bit or with 64-bit offsets.
-    let wide = match bytes.get(0..4)? {
-        [0xca, 0xfe, 0xba, 0xbe] => false,
-        [0xca, 0xfe, 0xba, 0xbf] => true,
-        _ => return parse_macho_64(bytes, gaps),
-    };
-    let nfat = usize::try_from(read_u32(bytes, 4, false)?).ok()?;
-    if nfat > 32 {
+/// Reads every program of a universal file, also static libraries if `archives`
+/// is set.
+fn parse_universal(bytes: &[u8], gaps: &mut Gaps, archives: bool) -> Option<BinarySymbols> {
+    let programs = programs(bytes)?;
+    if programs.listed > universal::MOST {
         gaps.skipped(format!(
-            "Mach-O universal file lists {nfat} slices; only the first 32 were read"
+            "Mach-O universal file lists {} slices; only the first {} were read",
+            programs.listed,
+            universal::MOST
         ));
     }
     let mut combined: Option<BinarySymbols> = None;
     let mut labels = Vec::new();
-    for idx in 0..nfat.min(32) {
-        let entry = idx.checked_mul(if wide { 32 } else { 20 })?;
-        let place = entry.checked_add(16)?;
-        let (off, size) = if wide {
-            (
-                read_u64(bytes, place, false)?,
-                read_u64(bytes, place.checked_add(8)?, false)?,
-            )
-        } else {
-            (
-                u64::from(read_u32(bytes, place, false)?),
-                u64::from(read_u32(bytes, place.checked_add(4)?, false)?),
-            )
-        };
-        let (off, size) = (usize::try_from(off).ok()?, usize::try_from(size).ok()?);
-        let slice = bytes.get(off..off.checked_add(size)?)?;
-        let Some(parsed) = parse_macho_64(slice, gaps) else {
+    for (idx, program) in programs.read.iter().enumerate() {
+        let name = &program.name;
+        let Some(slice) = program.bytes else {
             gaps.skipped(format!(
-                "Mach-O universal slice {idx} is not a readable 64-bit Mach-O file"
+                "Mach-O universal slice {idx} ({name}) runs past the end of the file"
             ));
             continue;
         };
-        labels.push(parsed.format_label.replace("mach-o ", ""));
+        let parsed = if archives && is_archive(slice) {
+            Some(parse_archive(slice, gaps, false))
+        } else {
+            parse_macho(slice, gaps)
+        };
+        let Some(parsed) = parsed else {
+            gaps.skipped(format!(
+                "Mach-O universal slice {idx} ({name}) is not a readable 64-bit Mach-O file"
+            ));
+            continue;
+        };
+        labels.push(match parsed.kind {
+            BinaryKind::Archive => format!("{name} {}", parsed.format_label),
+            _ => name.clone(),
+        });
         if let Some(all) = combined.as_mut() {
             all.symbols.extend(parsed.symbols);
+            all.arch = all.arch.filter(|arch| parsed.arch == Some(*arch));
         } else {
             combined = Some(parsed);
         }
@@ -660,7 +686,7 @@ fn read_nlist(bytes: &[u8], table: usize, idx: usize, le: bool) -> Option<Nlist>
     clippy::too_many_lines,
     reason = "load commands and the symbol table read best in one pass"
 )]
-fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
+fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const LC_SYMTAB: u32 = 0x2;
     const LC_SEGMENT_64: u32 = 0x19;
     const LC_FUNCTION_STARTS: u32 = 0x26;

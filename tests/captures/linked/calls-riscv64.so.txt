@@ -1,0 +1,90 @@
+
+calls-riscv64.so:	file format elf64-littleriscv
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 calls.ll
+000000000000141c l       .text	0000000000000000 .L0 
+000000000000141c l       .text	0000000000000000 $xrv64i2p1_m2p0_a2p1_c2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+0000000000001434 l       .text	0000000000000000 .L0 
+0000000000001440 l       .text	0000000000000000 .L0 
+0000000000001452 l       .text	0000000000000000 .L0 
+0000000000000000 l       *ABS*	0000000000000000 $d
+00000000000003a0 l       .eh_frame	0000000000000000 $d
+00000000000024b0 l       .dynamic	0000000000000000 .hidden _DYNAMIC
+000000000000141c g     F .text	0000000000000018 cmp
+0000000000000000         *UND*	0000000000000000 memcmp
+0000000000001434 g     F .text	000000000000000c tail
+0000000000001440 g     F .text	0000000000000012 soft
+0000000000000000         *UND*	0000000000000000 __divdf3
+0000000000001452 g     F .text	000000000000001a loop
+
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE                     VALUE
+0000000000003570 R_RISCV_JUMP_SLOT        memcmp
+0000000000003578 R_RISCV_JUMP_SLOT        __divdf3
+
+Disassembly of section .text:
+
+000000000000141c <cmp>:
+    141c: 1141         	addi	sp, sp, -0x10
+    141e: e406         	sd	ra, 0x8(sp)
+    1420: 02000613     	li	a2, 0x20
+    1424: 00000097     	auipc	ra, 0x0
+    1428: 06c080e7     	jalr	0x6c(ra) <memcmp@plt>
+    142c: 2505         	addiw	a0, a0, 0x1
+    142e: 60a2         	ld	ra, 0x8(sp)
+    1430: 0141         	addi	sp, sp, 0x10
+    1432: 8082         	ret
+
+0000000000001434 <tail>:
+    1434: 02000613     	li	a2, 0x20
+    1438: 00000317     	auipc	t1, 0x0
+    143c: 05830067     	jr	0x58(t1) <memcmp@plt>
+
+0000000000001440 <soft>:
+    1440: 1141         	addi	sp, sp, -0x10
+    1442: e406         	sd	ra, 0x8(sp)
+    1444: 00000097     	auipc	ra, 0x0
+    1448: 05c080e7     	jalr	0x5c(ra) <__divdf3@plt>
+    144c: 60a2         	ld	ra, 0x8(sp)
+    144e: 0141         	addi	sp, sp, 0x10
+    1450: 8082         	ret
+
+0000000000001452 <loop>:
+    1452: 862a         	mv	a2, a0
+    1454: 4501         	li	a0, 0x0
+    1456: 86b2         	mv	a3, a2
+    1458: a029         	j	0x1462 <loop+0x10>
+    145a: 15fd         	addi	a1, a1, -0x1
+    145c: 953a         	add	a0, a0, a4
+    145e: 06a1         	addi	a3, a3, 0x8
+    1460: c589         	beqz	a1, 0x146a <loop+0x18>
+    1462: 6298         	ld	a4, 0x0(a3)
+    1464: fb7d         	bnez	a4, 0x145a <loop+0x8>
+    1466: 6218         	ld	a4, 0x0(a2)
+    1468: bfcd         	j	0x145a <loop+0x8>
+    146a: 8082         	ret
+
+Disassembly of section .plt:
+
+0000000000001470 <.plt>:
+    1470: 00002397     	auipc	t2, 0x2
+    1474: 41c30333     	sub	t1, t1, t3
+    1478: 0f03be03     	ld	t3, 0xf0(t2)
+    147c: fd430313     	addi	t1, t1, -0x2c
+    1480: 0f038293     	addi	t0, t2, 0xf0
+    1484: 00135313     	srli	t1, t1, 0x1
+    1488: 0082b283     	ld	t0, 0x8(t0)
+    148c: 000e0067     	jr	t3
+
+0000000000001490 <memcmp@plt>:
+    1490: 00002e17     	auipc	t3, 0x2
+    1494: 0e0e3e03     	ld	t3, 0xe0(t3)
+    1498: 000e0367     	jalr	t1, t3
+    149c: 00000013     	nop
+
+00000000000014a0 <__divdf3@plt>:
+    14a0: 00002e17     	auipc	t3, 0x2
+    14a4: 0d8e3e03     	ld	t3, 0xd8(t3)
+    14a8: 000e0367     	jalr	t1, t3
+    14ac: 00000013     	nop

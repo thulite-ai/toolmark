@@ -1,0 +1,81 @@
+
+relaxed-riscv64.o:	file format elf64-littleriscv
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 calls.ll
+0000000000000000 l       .text	0000000000000000 .L0 
+0000000000000000 l       .text	0000000000000000 $xrv64i2p1_m2p0_a2p1_c2p0_zmmul1p0_zaamo1p0_zalrsc1p0_zca1p0
+0000000000000004 l       .text	0000000000000000 .L0 
+0000000000000014 l       .text	0000000000000000 .L0 
+0000000000000018 l       .text	0000000000000000 .L0 
+0000000000000018 l       .text	0000000000000000 .L0 
+0000000000000024 l       .text	0000000000000000 .L0 
+0000000000000024 l       .text	0000000000000000 .L0 
+0000000000000028 l       .text	0000000000000000 .L0 
+0000000000000032 l       .text	0000000000000000 .L0 
+0000000000000036 l       .text	0000000000000000 .L0 
+0000000000000036 l       .text	0000000000000000 .L0 
+0000000000000046 l       .text	0000000000000000 .L0 
+000000000000003e l       .text	0000000000000000 .L0 
+000000000000004e l       .text	0000000000000000 .L0 
+0000000000000050 l       .text	0000000000000000 .L0 
+0000000000000000 l       .riscv.attributes	0000000000000000 $d
+0000000000000000 l       .eh_frame	0000000000000000 $d
+0000000000000000 g     F .text	0000000000000018 cmp
+0000000000000000         *UND*	0000000000000000 memcmp
+0000000000000018 g     F .text	000000000000000c tail
+0000000000000024 g     F .text	0000000000000012 soft
+0000000000000000         *UND*	0000000000000000 __divdf3
+0000000000000036 g     F .text	000000000000001a loop
+
+Disassembly of section .text:
+
+0000000000000000 <cmp>:
+       0: 1141         	addi	sp, sp, -0x10
+       2: e406         	sd	ra, 0x8(sp)
+       4: 02000613     	li	a2, 0x20
+       8: 00000097     	auipc	ra, 0x0
+		0000000000000008:  R_RISCV_CALL_PLT	memcmp
+		0000000000000008:  R_RISCV_RELAX	*ABS*
+       c: 000080e7     	jalr	ra <cmp+0x8>
+      10: 2505         	addiw	a0, a0, 0x1
+      12: 60a2         	ld	ra, 0x8(sp)
+      14: 0141         	addi	sp, sp, 0x10
+      16: 8082         	ret
+
+0000000000000018 <tail>:
+      18: 02000613     	li	a2, 0x20
+      1c: 00000317     	auipc	t1, 0x0
+		000000000000001c:  R_RISCV_CALL_PLT	memcmp
+		000000000000001c:  R_RISCV_RELAX	*ABS*
+      20: 00030067     	jr	t1 <tail+0x4>
+
+0000000000000024 <soft>:
+      24: 1141         	addi	sp, sp, -0x10
+      26: e406         	sd	ra, 0x8(sp)
+      28: 00000097     	auipc	ra, 0x0
+		0000000000000028:  R_RISCV_CALL_PLT	__divdf3
+		0000000000000028:  R_RISCV_RELAX	*ABS*
+      2c: 000080e7     	jalr	ra <soft+0x4>
+      30: 60a2         	ld	ra, 0x8(sp)
+      32: 0141         	addi	sp, sp, 0x10
+      34: 8082         	ret
+
+0000000000000036 <loop>:
+      36: 862a         	mv	a2, a0
+      38: 4501         	li	a0, 0x0
+      3a: 86b2         	mv	a3, a2
+      3c: a001         	j	0x3c <loop+0x6>
+		000000000000003c:  R_RISCV_RVC_JUMP	.L0 
+      3e: 15fd         	addi	a1, a1, -0x1
+      40: 953a         	add	a0, a0, a4
+      42: 06a1         	addi	a3, a3, 0x8
+      44: c181         	beqz	a1, 0x44 <loop+0xe>
+		0000000000000044:  R_RISCV_RVC_BRANCH	.L0 
+      46: 6298         	ld	a4, 0x0(a3)
+      48: e301         	bnez	a4, 0x48 <loop+0x12>
+		0000000000000048:  R_RISCV_RVC_BRANCH	.L0 
+      4a: 6218         	ld	a4, 0x0(a2)
+      4c: a001         	j	0x4c <loop+0x16>
+		000000000000004c:  R_RISCV_RVC_JUMP	.L0 
+      4e: 8082         	ret

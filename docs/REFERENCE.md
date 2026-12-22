@@ -174,6 +174,36 @@ label that the file does not have. A name that stands for one of several
 functions, picked when the program starts (`@gnu_indirect_function`), is an
 error as well. Name those functions instead.
 
+### What a call reaches in a finished file
+
+The disassembly of a finished file gives a call as an address. `toolmark linked`
+turns the address back into a name, because some rules know a routine such as
+`memcmp` or `__udivti3` by its name:
+
+- An address in the file has the name that the symbol table gives it.
+- A call to another file goes through a small stub or a slot that the dynamic
+  linker fills. The dynamic relocations of an ELF file (`.plt`, `.plt.sec`) and
+  the indirect symbol table of a Mach-O file (`__stubs`, `__got`) name them.
+- AArch64 and RISC-V code can make an address in two instructions, such as
+  `auipc` and `jalr`. Both are read together.
+- An AArch64 call reaches 128 MB. The linker sends one that goes further through
+  a few instructions of its own, such as `__AArch64ADRPThunk_memcmp` or
+  `_memcmp.thunk.0`. It counts as a call to `memcmp`.
+
+A jump to code that the file does not name is an inspection error, since that
+code could belong to the function. A call to such code is a warning in entries
+with constant-time rules.
+
+Some files need another way:
+
+- **Universal macOS files** hold one program for each processor. `--target`
+  picks the one whose instructions are checked. Rules about names cover all.
+- **RISC-V object files built with linker relaxation** name all their labels
+  `.L0 `, so a branch cannot be followed. Check the linked file.
+- **macOS for x86-64**: compilers place jump tables between the functions, and a
+  function with one is an inspection error. Check its assembly with
+  `toolmark asm`.
+
 ## Data-flow model & explicit limitations
 
 The forward data-flow pass (`min_wipe_bytes`, `required_zero_ranges`,
@@ -219,6 +249,9 @@ checking, versioned hardware timing allowlists, and byte-interval wipe tracking.
   symbol table and disassembly (`-d -r -z -M no-aliases`) exercise RV64GC
   with Zkne, Zknh and Zbkc in both modes. The `mix` function passes.
   The `reduce` function contains a compressed branch, division and remainder.
+- `tests/captures/split` and `tests/captures/linked` hold small programs that
+  GCC and LLVM split, and finished files for Linux and macOS whose calls lead to
+  other files. `tests/split.rs` and `tests/linked.rs` say how each was built.
 
 - **`fixtures/`**: fat-LTO x86-64 workspace (`clean`, `leaky-div`,
   `secret-branch`, `elided-wipe`, `inlined`) tested live in `tests/live_linked.rs`

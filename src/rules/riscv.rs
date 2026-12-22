@@ -114,7 +114,10 @@ pub(super) fn branch(insn: &Insn) -> Option<BranchKind> {
     let op = insn.mnemonic.as_str();
     if conditional(op) {
         Some(BranchKind::Conditional)
-    } else if matches!(unprefixed(op), "jr" | "jalr" | "cm.jt" | "cm.jalt") && !returns(insn) {
+    } else if matches!(unprefixed(op), "jr" | "jalr" | "cm.jt" | "cm.jalt")
+        && !returns(insn)
+        && !super::has_fixed_target(insn)
+    {
         Some(if jump(insn) {
             BranchKind::IndirectJump
         } else {

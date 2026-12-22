@@ -343,7 +343,7 @@ impl Reader {
         match word {
             ".type" => self.declare(rest),
             ".size" => self.size(rest),
-            ".globl" | ".global" | ".private_extern" => {
+            ".globl" | ".global" | ".private_extern" | ".weak" | ".weak_definition" => {
                 self.exported.extend(rest.split(',').map(text::name));
             }
             ".set" | ".equ" | ".equiv" | ".eqv" | ".weakref" => {
@@ -644,7 +644,7 @@ impl Reader {
             self.problem(Some(id), text);
         }
         self.file.pieces = self.pieces.into_iter().map(|open| open.piece).collect();
-        self.file.finish();
+        self.file.finish(&self.exported);
         self.file
     }
 }

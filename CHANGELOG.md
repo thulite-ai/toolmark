@@ -5,7 +5,9 @@
 ### Added
 
 - `forbid_symbols` and `require_symbols` read COFF object files (also the `/bigobj` kind), Windows import libraries, Rust libraries for Windows and UEFI, and universal Mach-O files with 64-bit offsets. Every `riscv64` target name is accepted.
-- `toolmark asm` checks a function together with the code that the compiler placed elsewhere. `gcc -O2` moves code that rarely runs to `f.cold`, and LLVM can put each block in a section of its own. A division there used to pass `forbid_division` on `f`. The report gives the place of each part.
+- Both modes check a function together with the code that the compiler placed elsewhere. `gcc -O2` moves code that rarely runs to `f.cold`, and LLVM can put each block in a section of its own. A division there used to pass `forbid_division` on `f`. The report gives the place of each part.
+- `toolmark linked` checks universal macOS files. `--target` says which of the programs in the file is checked. The names in all of them count for `forbid_symbols` and `require_symbols`, also when the file holds static libraries.
+- A call to code that the file does not name is a warning in an entry with constant-time rules, since those know a routine such as `memcmp` by its name. A jump to such code is an inspection error.
 - Functions that the compiler split off and that a checked function calls, such as `f.part.0` and `OUTLINED_FUNCTION_3`, are held to the same constant-time rules (`split_code`). A changed copy such as `f.constprop.0` that no policy entry checks is a warning.
 
 ### Fixed
@@ -20,6 +22,9 @@
 - A body whose last reachable instruction runs into the next function, such as `f: nop` followed by `g: divq %rcx`, is now an inspection error. Before, `forbid_division` and `no_branches` passed `f` though a call to it runs the code of `g`. A call as the last instruction still ends a body.
 - `forbid_division` now catches the SVE reversed integer divisions `sdivr` and `udivr`, division and remainder in RISC-V vector code (`vdivu`, `vrem`) and x87 `fprem`. It also catches the routines that divide floating-point numbers in software (`__divdf3`, `fmod`) and integers of any width (`__udivei4`). `no_float_div` catches the floating-point ones.
 - `no_branches` now catches conditional branches in AArch64 assembly from GCC, which writes `beq` where LLVM writes `b.eq`. It also catches the compare-and-branch forms such as `cbeq`, x86-64 `xbegin` and branches with a hint (`jne,pt`), and RISC-V branches that compare with a constant or test one bit (`beqi`, `nds.bbc`).
+- `toolmark linked` knows which routine a call reaches in finished macOS files, in RISC-V files, in x86-64 files for indirect branch tracking (`.plt.sec`) and in AArch64 files where the linker adds helpers for calls over 128 MB. The disassembly does not name it there, so calls to `memcmp` and to division routines used to pass.
+- With `follow_calls`, a function in a finished file that calls itself is no longer a violation.
+- When several assembly files each have a function of the same name that no other file can use, such as `OUTLINED_FUNCTION_0`, a call is followed to the one in its own file.
 - `toolmark asm` reads the code behind a jump table. GCC writes the table into the middle of a function, and everything after it was left out.
 - `toolmark asm` no longer passes a function when it skipped something in it. Bytes from any data directive, macros, `.rept`, `.if`, `.include`, unknown directives, a switch to Intel syntax or to 32-bit code, and a branch to a label that does not exist are inspection errors. So is a function that the program picks among several when it starts.
 - `toolmark asm` reads names in quotes, `/* */` comments over several lines, names given with `.set`, and Apple functions without a leading underscore, such as Objective-C methods.
@@ -30,7 +35,7 @@
 - `forbid_symbols` no longer passes on a file that does not name its internal functions: a stripped ELF or Mach-O file, a stripped WebAssembly module, or a PE file without its own symbol table. It exits 2. With `allow_stripped = true` or `--allow-stripped` it checks imports and exports only, as before. When a file leaves out only some names, as with hand-written assembly, the report says how many.
 - `forbid_symbols` no longer passes over a function whose name starts with `$` or `@`, such as `$evil`. Of several names that differ only after an `@`, as in C++ code for Windows, it compared the first one only, and now compares them all.
 - `forbid_symbols` and `require_symbols` find `memcmp` in 32-bit Windows files, which spell it `_memcmp`. Exports that a DLL passes on to another DLL, Mach-O common symbols and Mach-O aliases are read too.
-- A damaged universal Mach-O file no longer keeps the command busy for ever. One of 92 bytes was enough.
+- A damaged universal Mach-O file no longer keeps the command busy for ever. One of 92 bytes was enough. Thousands of archives inside each other are an inspection error and no longer exhaust the stack.
 - A report on names alone says that it read symbol tables and gives the target of the file. It used to speak of a disassembly and name the computer it ran on. A `--target` that disagrees with the file is an inspection error.
 - `toolmark linked` reads x86-64 functions with an atomic instruction. `llvm-objdump` prints the prefixes `lock`, `xacquire` and `xrelease` on lines of their own, and each of them was an inspection error.
 - `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
@@ -42,6 +47,7 @@
 - Symbol rules prepare each name once. Checking 40 patterns on a library with 134,138 symbols took 3.7 s and now takes 0.7 s.
 - The HTML report draws its control-flow graph at a readable size on phones, shows signs such as `->` and `!=` as typed, and prints graphs and tables in full. Its header and panels are solid, so nothing behind them is blurred.
 - Messages count in plain words, such as `1 violation` and `4 bytes`. The JSON fields are unchanged.
+- In the library, `objdump::Decoded` holds each relocation as a `Reloc`, `objdump::Symbol` says whether a symbol is local or picks one of several functions, and the inspection can run its disassembler more than once (`FnMut`).
 
 ## 0.3.2 · 2026-12-19
 

@@ -13,14 +13,15 @@
 //! Names are read raw. Demangling is done by [`crate::demangle`], the same
 //! way in both modes.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 
 use crate::demangle::plain_target;
 use crate::model::{Arch, Format};
 use crate::report::count;
+use crate::split::{self, Tie};
 
 /// One symbol-table entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,8 +36,14 @@ pub struct Symbol {
     pub section: String,
     /// The raw name.
     pub name: String,
-    /// Whether the table marks it as a function defined in this file.
+    /// Whether the table marks it as a function defined in this file. A part
+    /// of a function, such as `f.cold`, counts as one also without a mark.
     pub is_function: bool,
+    /// Whether only this file can use the name.
+    pub is_local: bool,
+    /// Whether the name stands for one of several functions, which the program
+    /// picks when it starts (`STT_GNU_IFUNC`).
+    pub is_picked: bool,
 }
 
 /// The symbol table of an artifact: one file, or every member of an archive.
@@ -127,7 +134,30 @@ pub fn parse_symbol_table(text: &str) -> Result<SymbolTable, String> {
     if table.members == 0 {
         return Err("the disassembler printed no `file format` line for the artifact".to_owned());
     }
+    mark_parts(&mut table.symbols);
     Ok(table)
+}
+
+/// LLVM gives no type to the parts that it splits off a function.
+fn mark_parts(symbols: &mut [Symbol]) {
+    let split = |symbol: &Symbol| {
+        !symbol.is_function
+            && !symbol.section.starts_with('*')
+            && split::origins(&symbol.name).any(|(_, tie)| tie == Tie::Part)
+    };
+    if !symbols.iter().any(split) {
+        return;
+    }
+    let functions: BTreeSet<(String, String)> = symbols
+        .iter()
+        .filter(|symbol| symbol.is_function)
+        .map(|symbol| (symbol.member.clone(), symbol.name.clone()))
+        .collect();
+    for symbol in symbols.iter_mut().filter(|symbol| split(symbol)) {
+        symbol.is_function = split::origins(&symbol.name).any(|(origin, tie)| {
+            tie == Tie::Part && functions.contains(&(symbol.member.clone(), origin.to_owned()))
+        });
+    }
 }
 
 fn symbol_line(line: &str, member: &str) -> Option<Symbol> {
@@ -156,7 +186,15 @@ fn symbol_line(line: &str, member: &str) -> Option<Symbol> {
         section: section.to_owned(),
         name: name.to_owned(),
         is_function: flags.ends_with('F') && section != "*UND*",
+        is_local: flags.starts_with('l'),
+        is_picked: flags.get(4..5) == Some("i") && section != "*UND*",
     })
+}
+
+/// Whether `symbol` marks a place where code and data meet (`$x`, `$d`) and
+/// names neither.
+pub(crate) fn is_mark(arch: Arch, symbol: &Symbol) -> bool {
+    arch != Arch::X86_64 && !symbol.is_function && crate::binsym::is_mapping_symbol(&symbol.name)
 }
 
 /// Parses the output of `llvm-objdump --dynamic-reloc` into a map from the
@@ -202,6 +240,19 @@ pub struct Range {
     pub end: Option<u64>,
 }
 
+/// One relocation of an object file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reloc {
+    /// The address of the bytes that it fills in.
+    pub offset: u64,
+    /// Its type, such as `R_X86_64_PLT32`.
+    pub kind: String,
+    /// The raw name of the symbol that it refers to.
+    pub symbol: String,
+    /// What is added to the address of the symbol.
+    pub addend: i64,
+}
+
 /// One disassembled instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Decoded {
@@ -222,8 +273,8 @@ pub struct Decoded {
     pub comment_address: Option<u64>,
     /// The `symbol` note in the trailing comment, raw.
     pub comment_note: Option<String>,
-    /// Relocations printed under the instruction: type and symbol.
-    pub relocs: Vec<(String, String)>,
+    /// The relocations printed under the instruction.
+    pub relocs: Vec<Reloc>,
     /// Source file path from `llvm-objdump --line-numbers`, when present.
     pub source_file: Option<String>,
     /// 1-based source line number from `llvm-objdump --line-numbers`, when present.
@@ -371,25 +422,33 @@ fn is_symbol_header(line: &str) -> bool {
 }
 
 /// Parses one relocation line, `<address>:  <TYPE>\t<symbol>[+-addend]`.
-fn relocation_line(line: &str) -> Option<(String, String)> {
+fn relocation_line(line: &str) -> Option<Reloc> {
     let (address, rest) = line.trim_start().split_once(':')?;
-    hex(address)?;
+    let offset = hex(address)?;
     let (kind, symbol) = rest.trim_start().split_once('\t')?;
     let kind = kind.trim();
     if !(kind.starts_with("R_") || kind.contains("_RELOC_")) {
         return None;
     }
-    let mut symbol = symbol.trim();
-    for sign in ["+0x", "-0x"] {
-        if let Some((name, addend)) = symbol.rsplit_once(sign)
+    // LLVM names some labels `.L0 `, with a space that the symbol table has too.
+    let mut symbol = symbol.trim_start();
+    let mut addend = 0;
+    for (sign, factor) in [("+0x", 1), ("-0x", -1)] {
+        if let Some((name, number)) = symbol.rsplit_once(sign)
             && !name.is_empty()
-            && addend.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(number) = hex(number.trim_end())
         {
             symbol = name;
+            addend = number.cast_signed().wrapping_mul(factor);
             break;
         }
     }
-    Some((kind.to_owned(), symbol.to_owned()))
+    Some(Reloc {
+        offset,
+        kind: kind.to_owned(),
+        symbol: symbol.to_owned(),
+        addend,
+    })
 }
 
 struct Sweep<'a> {
@@ -656,6 +715,68 @@ fn first_line(text: &str) -> &str {
         .trim()
 }
 
+/// What the disassembler reads.
+#[derive(Clone, Copy)]
+pub(crate) enum Artifact<'a> {
+    File(&'a Path),
+    /// One program of a universal file. The disassembler lists such a file in
+    /// another form.
+    Program(&'a [u8]),
+}
+
+/// Runs the disassembler and hands what it prints to `read`. Also returns how
+/// it ended and what it wrote to its error stream.
+fn run<T>(
+    objdump: &Path,
+    args: &[&str],
+    artifact: Option<Artifact<'_>>,
+    read: impl FnOnce(ChildStdout) -> Result<T, String>,
+) -> Result<(Result<T, String>, ExitStatus, String), String> {
+    let mut command = Command::new(objdump);
+    command.args(args).stdin(Stdio::null());
+    let input = match artifact {
+        Some(Artifact::File(path)) => {
+            command.arg(path);
+            None
+        }
+        Some(Artifact::Program(bytes)) => {
+            command.arg("-").stdin(Stdio::piped());
+            Some(bytes)
+        }
+        None => None,
+    };
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot run the disassembler {}: {error}", objdump.display()))?;
+    let (stdin, stderr) = (child.stdin.take(), child.stderr.take());
+    let stdout = child.stdout.take();
+    let (parsed, stderr) = std::thread::scope(|scope| {
+        if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+            // A disassembler that stops early says why itself.
+            scope.spawn(move || stdin.write_all(bytes));
+        }
+        let stderr = scope.spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut stderr) = stderr {
+                let _ = stderr.read_to_end(&mut text);
+            }
+            text
+        });
+        let parsed = match stdout {
+            Some(stdout) => read(stdout),
+            None => Err("the disassembler's output could not be read".to_owned()),
+        };
+        (parsed, stderr.join().unwrap_or_default())
+    });
+    let status = child
+        .wait()
+        .map_err(|error| format!("waiting for the disassembler failed: {error}"))?;
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    Ok((parsed, status, stderr))
+}
+
 /// Runs the disassembler and returns what it printed.
 ///
 /// # Errors
@@ -663,32 +784,35 @@ fn first_line(text: &str) -> &str {
 /// anything to its error stream. A warning from the disassembler means the
 /// listing may be incomplete, so it is never ignored.
 pub fn capture(objdump: &Path, args: &[&str], artifact: Option<&Path>) -> Result<String, String> {
-    let mut command = Command::new(objdump);
-    command.args(args);
-    if let Some(artifact) = artifact {
-        command.arg(artifact);
-    }
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("cannot run the disassembler {}: {error}", objdump.display()))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
+    print(objdump, args, artifact.map(Artifact::File))
+}
+
+/// As [`capture`], also for one program of a universal file.
+pub(crate) fn print(
+    objdump: &Path,
+    args: &[&str],
+    artifact: Option<Artifact<'_>>,
+) -> Result<String, String> {
+    let (text, status, stderr) = run(objdump, args, artifact, |mut stdout| {
+        let mut text = Vec::new();
+        let read = stdout.read_to_end(&mut text);
+        read.map(|_| text)
+            .map_err(|error| format!("reading from the disassembler failed: {error}"))
+    })?;
+    let args = args.join(" ");
+    if !status.success() {
         return Err(format!(
-            "the disassembler failed ({}) on `{}`: {}",
-            output.status,
-            args.join(" "),
+            "the disassembler failed ({status}) on `{args}`: {}",
             first_line(&stderr)
         ));
     }
     if !stderr.trim().is_empty() {
         return Err(format!(
-            "the disassembler reported a problem on `{}`: {}",
-            args.join(" "),
+            "the disassembler reported a problem on `{args}`: {}",
             first_line(&stderr)
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&text?).into_owned())
 }
 
 /// The arguments of the disassembly run.
@@ -721,37 +845,29 @@ pub fn disassemble_with_source_lines(
     ranges: &[Range],
     source_lines: bool,
 ) -> Result<Vec<RangeDump>, String> {
+    list(objdump, Artifact::File(artifact), ranges, source_lines)
+}
+
+/// As [`disassemble_with_source_lines`], also for one program of a universal
+/// file.
+pub(crate) fn list(
+    objdump: &Path,
+    artifact: Artifact<'_>,
+    ranges: &[Range],
+    source_lines: bool,
+) -> Result<Vec<RangeDump>, String> {
     let args = if source_lines {
         DISASSEMBLE_SOURCE_LINE_ARGS
     } else {
         DISASSEMBLE_ARGS
     };
-    let mut child = Command::new(objdump)
-        .args(args)
-        .arg(artifact)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("cannot run the disassembler {}: {error}", objdump.display()))?;
-    let stderr_reader = child.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = stderr.read_to_end(&mut text);
-            text
-        })
-    });
-    let parsed = match child.stdout.take() {
-        Some(stdout) => parse_disassembly(BufReader::new(stdout), ranges),
-        None => Err("the disassembler's output could not be read".to_owned()),
-    };
-    let status = child
-        .wait()
-        .map_err(|error| format!("waiting for the disassembler failed: {error}"))?;
-    let stderr = stderr_reader
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr);
+    let (parsed, status, stderr) = run(objdump, args, Some(artifact), |stdout| {
+        parse_disassembly(BufReader::new(stdout), ranges)
+    })?;
+    if parsed.is_err() && stderr.trim().is_empty() {
+        // It could not write the rest, because the reader had stopped.
+        return parsed;
+    }
     if !status.success() {
         return Err(format!(
             "the disassembler failed ({status}) while disassembling: {}",
@@ -770,7 +886,8 @@ pub fn disassemble_with_source_lines(
 #[cfg(test)]
 mod tests {
     use super::{
-        Range, classify_format, parse_disassembly, parse_dynamic_relocs, parse_symbol_table,
+        Range, classify_format, is_mark, parse_disassembly, parse_dynamic_relocs,
+        parse_symbol_table,
     };
     use crate::model::{Arch, Format};
 
@@ -871,6 +988,42 @@ mod tests {
         assert_eq!(table.symbols[2].section, "__TEXT,__text");
         assert_eq!(table.symbols[3].name, "compiler_builtins::x");
         assert_eq!(table.symbols[4].member, "second.o");
+    }
+
+    #[test]
+    fn a_part_without_a_type_is_code_of_its_function() {
+        let mut text = "a.o:\tfile format elf64-littleaarch64\n\nSYMBOL TABLE:\n".to_owned();
+        for (kind, section, name) in [
+            ("F", ".text", "f"),
+            (" ", ".text", "f.cold"),
+            (" ", "*ABS*", "f.eh"),
+            (" ", ".text", "f.part.0"),
+            ("F", ".text", "f.isra.0"),
+            (" ", ".text", "f.isra.0.cold"),
+            (" ", ".text", "data"),
+            (" ", ".text", "data.cold"),
+            (" ", ".text", "$x"),
+        ] {
+            let line = format!("0000000000000000 l     {kind} {section}\t0000000000000004 {name}");
+            text = format!("{text}{line}\n");
+        }
+        // The functions of another member do not count.
+        text.push_str(
+            "\nb.a(b.o):\tfile format elf64-littleaarch64\n\nSYMBOL TABLE:\n\
+             0000000000000000 l       .text\t0000000000000004 f.cold\n",
+        );
+        let table = parse_symbol_table(&text).unwrap();
+        let mut functions = table.symbols.iter().filter(|symbol| symbol.is_function);
+        for name in ["f", "f.cold", "f.isra.0", "f.isra.0.cold"] {
+            assert_eq!(functions.next().map(|symbol| &symbol.name[..]), Some(name));
+        }
+        assert_eq!(functions.next(), None);
+        // Only some processors have marks between code and data.
+        let marks = |arch| table.symbols.iter().filter(|s| is_mark(arch, s)).count();
+        assert_eq!(
+            [Arch::Aarch64, Arch::Riscv64, Arch::X86_64].map(marks),
+            [1, 1, 0]
+        );
     }
 
     #[test]
@@ -1036,12 +1189,14 @@ Disassembly of section .text.fixture_reduce:\n\n\
         assert_eq!(one.insns[2].operands, "x8, #0x7c15");
         assert_eq!(
             one.insns[4].relocs,
-            [(
-                "R_AARCH64_CALL26".to_owned(),
-                ".text.unlikely._RNvCs1_4core5panic".to_owned()
-            )]
+            [super::Reloc {
+                offset: 0x10,
+                kind: "R_AARCH64_CALL26".to_owned(),
+                symbol: ".text.unlikely._RNvCs1_4core5panic".to_owned(),
+                addend: 0,
+            }]
         );
-        assert_eq!(one.insns[5].relocs[0].1, "memset");
+        assert_eq!(one.insns[5].relocs[0].symbol, "memset");
         assert_eq!(one.problems.len(), 1, "{:?}", one.problems);
         assert!(one.problems[0].contains("0x1c"));
         assert_eq!(dumps[1].insns.len(), 1);
@@ -1068,9 +1223,10 @@ Disassembly of section .text.fixture_reduce:\n\n\
         let dumps = parse_disassembly(text.as_bytes(), &ranges).unwrap();
         assert_eq!(dumps[0].insns.len(), 3);
         assert_eq!(dumps[0].insns[0].operands, "w1, #0x1000");
+        let reloc = &dumps[0].insns[1].relocs[0];
         assert_eq!(
-            dumps[0].insns[1].relocs[0],
-            ("ARM64_RELOC_BRANCH26".to_owned(), "_bzero".to_owned())
+            (reloc.kind.as_str(), reloc.symbol.as_str()),
+            ("ARM64_RELOC_BRANCH26", "_bzero")
         );
         assert_eq!(
             dumps[0].listings, 2,

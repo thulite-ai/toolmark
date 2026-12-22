@@ -1,0 +1,48 @@
+
+macos-x86_64.dylib:	file format mach-o 64-bit x86-64
+
+SYMBOL TABLE:
+0000000000003010 l     O __DATA,__data __dyld_private
+0000000000000500 g     F __TEXT,__text _tag_eq
+0000000000000520 g     F __TEXT,__text _reduce
+0000000000000000         *UND* ___udivti3
+0000000000000000         *UND* _memcmp
+0000000000000000         *UND* dyld_stub_binder
+
+Disassembly of section __TEXT,__text:
+
+0000000000000500 <_tag_eq>:
+     500: 50                           	pushq	%rax
+     501: ba 20 00 00 00               	movl	$0x20, %edx
+     506: e8 21 00 00 00               	callq	0x52c <dyld_stub_binder+0x52c>
+     50b: 85 c0                        	testl	%eax, %eax
+     50d: 0f 94 c0                     	sete	%al
+     510: 59                           	popq	%rcx
+     511: c3                           	retq
+     512: 66 2e 0f 1f 84 00 00 00 00 00	nopw	%cs:(%rax,%rax)
+     51c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000000520 <_reduce>:
+     520: 50                           	pushq	%rax
+     521: e8 0c 00 00 00               	callq	0x532 <dyld_stub_binder+0x532>
+     526: 48 ff c0                     	incq	%rax
+     529: 59                           	popq	%rcx
+     52a: c3                           	retq
+
+Disassembly of section __TEXT,__stubs:
+
+000000000000052c <__stubs>:
+     52c: ff 25 ce 2a 00 00            	jmpq	*0x2ace(%rip)           ## 0x3000 <dyld_stub_binder+0x3000>
+     532: ff 25 d0 2a 00 00            	jmpq	*0x2ad0(%rip)           ## 0x3008 <dyld_stub_binder+0x3008>
+
+Disassembly of section __TEXT,__stub_helper:
+
+0000000000000538 <__stub_helper>:
+     538: 4c 8d 1d d1 2a 00 00         	leaq	0x2ad1(%rip), %r11      ## 0x3010 <__dyld_private>
+     53f: 41 53                        	pushq	%r11
+     541: ff 25 b9 1a 00 00            	jmpq	*0x1ab9(%rip)           ## 0x2000 <dyld_stub_binder+0x2000>
+     547: 90                           	nop
+     548: 68 00 00 00 00               	pushq	$0x0
+     54d: e9 e6 ff ff ff               	jmp	0x538 <__stub_helper>
+     552: 68 0e 00 00 00               	pushq	$0xe
+     557: e9 dc ff ff ff               	jmp	0x538 <__stub_helper>

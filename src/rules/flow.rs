@@ -117,18 +117,57 @@ pub(crate) fn control(arch: Arch, insn: &Insn) -> Control {
 pub(crate) fn runs_off_end(arch: Arch, body: &Body) -> Option<&Insn> {
     let n = body.insns.len();
     let flow = Flow::new(arch, body, false);
-    flow.reachable.iter().find_map(|&i| {
-        let insn = body.insns.get(i)?;
-        let past = |t: usize| t >= n;
-        let off = match control(arch, insn) {
-            Control::Fall => past(body.next(i)) && !super::is_call(arch, insn),
-            Control::Leave { conditional: true } => past(body.next(i)),
-            Control::Branch(t) => past(t) || past(body.next(i)),
-            Control::Jump(t) => past(t),
-            Control::Leave { conditional: false } | Control::Return | Control::Stop => false,
+    let filler = filler(arch, body);
+    flow.reachable
+        .iter()
+        .filter(|i| !filler.contains(i))
+        .find_map(|&i| {
+            let insn = body.insns.get(i)?;
+            let past = |t: usize| t >= n;
+            let off = match control(arch, insn) {
+                Control::Fall => past(body.next(i)) && !super::is_call(arch, insn),
+                Control::Leave { conditional: true } => past(body.next(i)),
+                Control::Branch(t) => past(t) || past(body.next(i)),
+                Control::Jump(t) => past(t),
+                Control::Leave { conditional: false } | Control::Return | Control::Stop => false,
+            };
+            off.then_some(insn)
+        })
+}
+
+/// The filler behind a call that ends the body or a part of it. A symbol table
+/// without sizes counts it to the function.
+fn filler(arch: Arch, body: &Body) -> BTreeSet<usize> {
+    let mut filler = BTreeSet::new();
+    let mut start = 0_usize;
+    for end in body.parts.iter().copied().chain([body.insns.len()]) {
+        let Some(piece) = body.insns.get(start..end) else {
+            break;
         };
-        off.then_some(insn)
-    })
+        let code = piece.iter().rposition(|insn| !is_filler(arch, insn));
+        if let Some(last) = code
+            && piece
+                .get(last)
+                .is_some_and(|insn| super::is_call(arch, insn))
+        {
+            let behind = start.saturating_add(last).saturating_add(1)..end;
+            let mut targets = body.insns.iter().filter_map(|insn| insn.target_local);
+            if !targets.any(|to| behind.contains(&to)) {
+                filler.extend(behind);
+            }
+        }
+        start = end;
+    }
+    filler
+}
+
+fn is_filler(arch: Arch, insn: &Insn) -> bool {
+    match base_mnemonic(&insn.mnemonic) {
+        "nop" | "nopw" | "nopl" | "c.nop" => true,
+        // Two bytes of zeros.
+        "addb" => arch == Arch::X86_64 && insn.operands == "%al, (%rax)",
+        _ => false,
+    }
 }
 
 #[derive(Default)]

@@ -1,0 +1,51 @@
+
+cold-x86_64.o:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 cold.c
+0000000000000000 l    d  .text	0000000000000000 .text
+0000000000000000 l    d  .text.unlikely	0000000000000000 .text.unlikely
+0000000000000000 l     F .text.unlikely	000000000000002c f.cold
+0000000000000000 g     F .text	0000000000000028 f
+0000000000000000         *UND*	0000000000000000 g
+0000000000000000         *UND*	0000000000000000 note
+
+Disassembly of section .text:
+
+0000000000000000 <f>:
+       0: 55                           	pushq	%rbp
+       1: 89 fd                        	movl	%edi, %ebp
+       3: 53                           	pushq	%rbx
+       4: 89 f3                        	movl	%esi, %ebx
+       6: 48 83 ec 18                  	subq	$0x18, %rsp
+       a: e8 00 00 00 00               	callq	0xf <f+0xf>
+		000000000000000b:  R_X86_64_PLT32	g-0x4
+       f: 8d 0c 18                     	leal	(%rax,%rbx), %ecx
+      12: 81 fb e8 03 00 00            	cmpl	$0x3e8, %ebx            # imm = 0x3E8
+      18: 0f 87 00 00 00 00            	ja	0x1e <f+0x1e>
+		000000000000001a:  R_X86_64_PC32	.text.unlikely-0x4
+      1e: 48 83 c4 18                  	addq	$0x18, %rsp
+      22: 8d 04 89                     	leal	(%rcx,%rcx,4), %eax
+      25: 5b                           	popq	%rbx
+      26: 5d                           	popq	%rbp
+      27: c3                           	retq
+
+Disassembly of section .text.unlikely:
+
+0000000000000000 <f.cold>:
+       0: 89 e8                        	movl	%ebp, %eax
+       2: 31 d2                        	xorl	%edx, %edx
+       4: 89 4c 24 0c                  	movl	%ecx, 0xc(%rsp)
+       8: f7 f3                        	divl	%ebx
+       a: 89 c7                        	movl	%eax, %edi
+       c: e8 00 00 00 00               	callq	0x11 <f.cold+0x11>
+		000000000000000d:  R_X86_64_PLT32	note-0x4
+      11: 8b 4c 24 0c                  	movl	0xc(%rsp), %ecx
+      15: 83 c1 03                     	addl	$0x3, %ecx
+      18: 89 cf                        	movl	%ecx, %edi
+      1a: 89 4c 24 0c                  	movl	%ecx, 0xc(%rsp)
+      1e: e8 00 00 00 00               	callq	0x23 <f.cold+0x23>
+		000000000000001f:  R_X86_64_PLT32	note-0x4
+      23: 8b 4c 24 0c                  	movl	0xc(%rsp), %ecx
+      27: e9 00 00 00 00               	jmp	0x2c <f.cold+0x2c>
+		0000000000000028:  R_X86_64_PC32	.text+0x1a

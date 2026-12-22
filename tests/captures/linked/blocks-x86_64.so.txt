@@ -1,0 +1,55 @@
+
+blocks-x86_64.so:	file format elf64-x86-64
+
+SYMBOL TABLE:
+0000000000000000 l    df *ABS*	0000000000000000 blocks-x86_64.o.ll
+0000000000000000 l    df *ABS*	0000000000000000 blocks.ll
+000000000000135c l       .text	0000000000000009 f.__part.2
+0000000000001348 l       .text	0000000000000014 f.__part.1
+0000000000002390 l       .dynamic	0000000000000000 .hidden _DYNAMIC
+0000000000001330 g     F .text	0000000000000018 f
+0000000000000000         *UND*	0000000000000000 note
+
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE                     VALUE
+0000000000003458 R_X86_64_JUMP_SLOT       note
+
+Disassembly of section .text:
+
+0000000000001330 <f>:
+    1330: 55                           	pushq	%rbp
+    1331: 53                           	pushq	%rbx
+    1332: 50                           	pushq	%rax
+    1333: 89 f3                        	movl	%esi, %ebx
+    1335: 89 f8                        	movl	%edi, %eax
+    1337: 81 fe e9 03 00 00            	cmpl	$0x3e9, %esi            # imm = 0x3E9
+    133d: 0f 82 19 00 00 00            	jb	0x135c <f.__part.2>
+    1343: e9 00 00 00 00               	jmp	0x1348 <f.__part.1>
+
+0000000000001348 <f.__part.1>:
+    1348: 31 d2                        	xorl	%edx, %edx
+    134a: f7 f3                        	divl	%ebx
+    134c: 89 c5                        	movl	%eax, %ebp
+    134e: 89 c7                        	movl	%eax, %edi
+    1350: e8 2b 00 00 00               	callq	0x1380 <note@plt>
+    1355: 89 e8                        	movl	%ebp, %eax
+    1357: e9 00 00 00 00               	jmp	0x135c <f.__part.2>
+
+000000000000135c <f.__part.2>:
+    135c: 01 d8                        	addl	%ebx, %eax
+    135e: 48 83 c4 08                  	addq	$0x8, %rsp
+    1362: 5b                           	popq	%rbx
+    1363: 5d                           	popq	%rbp
+    1364: c3                           	retq
+
+Disassembly of section .plt:
+
+0000000000001370 <.plt>:
+    1370: ff 35 d2 20 00 00            	pushq	0x20d2(%rip)            # 0x3448 <note+0x3448>
+    1376: ff 25 d4 20 00 00            	jmpq	*0x20d4(%rip)           # 0x3450 <note+0x3450>
+    137c: 0f 1f 40 00                  	nopl	(%rax)
+
+0000000000001380 <note@plt>:
+    1380: ff 25 d2 20 00 00            	jmpq	*0x20d2(%rip)           # 0x3458 <note+0x3458>
+    1386: 68 00 00 00 00               	pushq	$0x0
+    138b: e9 e0 ff ff ff               	jmp	0x1370 <.plt>

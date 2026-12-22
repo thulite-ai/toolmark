@@ -20,6 +20,8 @@ pub(super) struct Code {
     /// The function that an instruction calls or jumps to, where the input says
     /// exactly which one it is.
     pub(super) callees: BTreeMap<usize, usize>,
+    /// The calls and jumps to code that has no name.
+    pub(super) unnamed: Vec<usize>,
 }
 
 /// A checked function whose calls are followed.
