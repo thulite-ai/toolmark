@@ -507,15 +507,7 @@ svg.cfg text {
   fill: var(--calcite);
 }
 
-svg.cfg .blk-hdr {
-  font-size: 11px;
-  fill: var(--hornblende);
-}
-
-svg.cfg .blk-op {
-  font-size: 12px;
-  fill: var(--calcite);
-}
+svg.cfg .blk-hdr { fill: var(--hornblende); }
 
 svg.cfg rect {
   fill: var(--tile);
@@ -590,7 +582,7 @@ th {
   background: #0c0c0f;
   color: var(--hornblende);
   font-weight: 500;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   z-index: 2;
@@ -628,7 +620,7 @@ tbody tr.fail-row:target {
   margin-left: 10px;
   padding: 1px 6px;
   border-radius: 4px;
-  font: 500 0.72rem/1.35 var(--font-mono);
+  font: 500 0.75rem/1.35 var(--font-mono);
   color: var(--fail);
   background: var(--tile);
   border: 1px solid rgba(239, 116, 103, 0.34);
