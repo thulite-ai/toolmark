@@ -267,6 +267,7 @@ fn split_statements(arch: Arch, code: &str) -> Vec<String> {
 
 fn parse_instruction(arch: Arch, at: String, code: &str) -> Option<(Insn, String)> {
     let (mnemonic, rest) = mnemonic_and_rest(arch, code);
+    let mnemonic = crate::rules::canonical(arch, mnemonic);
     if mnemonic.is_empty() {
         return None;
     }

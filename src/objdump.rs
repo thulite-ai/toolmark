@@ -309,7 +309,8 @@ fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
     let (code, comment) = text
         .split_once(comment_marker)
         .map_or((text.as_str(), ""), |(code, comment)| (code, comment));
-    let (mut mnemonic, rest) = crate::asm::mnemonic_and_rest(arch, code);
+    let (mnemonic, rest) = crate::asm::mnemonic_and_rest(arch, code);
+    let mut mnemonic = crate::rules::canonical(arch, mnemonic);
     let (operands, target_note) = trailing_note(rest);
     if arch == Arch::X86_64
         && !lone_prefix(&mnemonic, operands)

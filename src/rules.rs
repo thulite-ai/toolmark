@@ -114,7 +114,7 @@ const X86_DIVISION: &[&str] = &[
 
 const AARCH64_DIVISION: &[&str] = &["udiv", "sdiv", "udivr", "sdivr"];
 
-/// Division and remainder routines of compiler support libraries.
+/// Integer division and remainder routines of compiler support libraries.
 const DIVISION_ROUTINES: &[&str] = &[
     "__udivti3",
     "__divti3",
@@ -140,6 +140,34 @@ const DIVISION_ROUTINES: &[&str] = &[
     "__aeabi_idivmod",
     "__aeabi_uldivmod",
     "__aeabi_ldivmod",
+    // Integers of any width, `_BitInt(N)` in C.
+    "__udivei4",
+    "__divei4",
+    "__umodei4",
+    "__modei4",
+    "__divmodbitint4",
+];
+
+/// What compilers call to divide floating-point numbers on a target that has no
+/// instruction for it, and for the remainder of two of them.
+const FLOAT_DIVISION_ROUTINES: &[&str] = &[
+    "__divhf3",
+    "__divsf3",
+    "__divdf3",
+    "__divxf3",
+    "__divtf3",
+    "__divhc3",
+    "__divsc3",
+    "__divdc3",
+    "__divxc3",
+    "__divtc3",
+    "__aeabi_fdiv",
+    "__aeabi_ddiv",
+    "fmod",
+    "fmodf",
+    "fmodl",
+    "fmodf16",
+    "fmodf128",
 ];
 
 /// How an instruction can make control flow depend on data.
@@ -154,6 +182,27 @@ pub enum BranchKind {
     /// A repeated string instruction that stops early depending on the data
     /// it reads (`repe cmpsb`, `repne scasb`).
     ConditionalRepeat,
+}
+
+/// The spelling the rules use for a mnemonic that an assembler file may spell
+/// in another way. GCC writes `beq` where LLVM writes `b.eq`, and x86 takes a
+/// hint after a branch (`jne,pt`).
+pub(crate) fn canonical(arch: Arch, mnemonic: String) -> String {
+    const CONDITIONS: &[&str] = &[
+        "eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt",
+        "le", "al", "nv",
+    ];
+    match arch {
+        Arch::Aarch64 => match mnemonic.strip_prefix('b') {
+            Some(condition) if CONDITIONS.contains(&condition) => format!("b.{condition}"),
+            _ => mnemonic,
+        },
+        Arch::X86_64 => [",pt", ",pn"]
+            .iter()
+            .find_map(|hint| mnemonic.strip_suffix(hint))
+            .map_or_else(|| mnemonic.clone(), str::to_owned),
+        Arch::Riscv64 => mnemonic,
+    }
 }
 
 /// The last word of a mnemonic, which is the instruction itself when a
@@ -276,16 +325,19 @@ pub fn branch_kind(arch: Arch, insn: &Insn) -> Option<BranchKind> {
         Arch::X86_64 => {
             if conditional_repeat(&insn.mnemonic) {
                 Some(BranchKind::ConditionalRepeat)
-            } else if mnemonic.starts_with("jmp") {
+            } else if mnemonic.starts_with("jmp") || mnemonic.starts_with("ljmp") {
                 let through_register_or_table =
                     insn.operands.starts_with('*') && !is_fixed_got_slot(insn);
                 through_register_or_table.then_some(BranchKind::IndirectJump)
-            } else if mnemonic.starts_with("call") {
+            } else if mnemonic.starts_with("call") || mnemonic.starts_with("lcall") {
                 let through_register_or_slot =
                     insn.operands.starts_with('*') && !is_fixed_got_slot(insn);
                 through_register_or_slot.then_some(BranchKind::IndirectCall)
-            } else if (mnemonic.starts_with('j') || mnemonic.starts_with("loop"))
-                && mnemonic.bytes().all(|b| b.is_ascii_lowercase())
+            // A transaction that `xbegin` starts goes on at its operand when the
+            // processor gives it up.
+            } else if mnemonic.starts_with('j')
+                || mnemonic.starts_with("loop")
+                || mnemonic == "xbegin"
             {
                 Some(BranchKind::Conditional)
             } else {
@@ -319,15 +371,20 @@ pub fn takes_code_target(arch: Arch, mnemonic: &str) -> bool {
     let base = mnemonic.rsplit(' ').next().unwrap_or(mnemonic);
     match arch {
         Arch::X86_64 => {
-            base.starts_with('j') || base.starts_with("call") || base.starts_with("loop")
+            base.starts_with('j')
+                || base.starts_with("call")
+                || base.starts_with("loop")
+                || base == "xbegin"
         }
         Arch::Riscv64 => {
-            riscv::conditional(base) || matches!(base, "j" | "jal" | "c.j" | "call" | "tail")
+            riscv::conditional(base)
+                || matches!(base, "j" | "jal" | "c.j" | "call" | "tail" | "jump")
         }
         Arch::Aarch64 => {
-            matches!(base, "b" | "bl" | "cbz" | "cbnz" | "tbz" | "tbnz")
+            matches!(base, "b" | "bl" | "tbz" | "tbnz")
                 || base.starts_with("b.")
                 || base.starts_with("bc.")
+                || base.starts_with("cb")
         }
     }
 }
@@ -415,7 +472,7 @@ pub(crate) fn check_with_helpers(
         );
     }
     if !rule.forbid_mnemonics.is_empty() {
-        mnemonics(body, rule, shown, &mut outcome);
+        mnemonics(arch, body, rule, shown, &mut outcome);
     }
     if rule.no_branches {
         branches(arch, body, rule, shown, &mut outcome);
@@ -465,7 +522,11 @@ fn body_source(body: &Body) -> (Option<String>, Option<u32>) {
         .unwrap_or((None, None))
 }
 
-fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
+fn division_routine(
+    routines: &[&'static str],
+    format: Format,
+    insn: &Insn,
+) -> Option<&'static str> {
     let named = [insn.target_symbol.as_deref(), insn.slot_symbol.as_deref()];
     for raw in named.into_iter().flatten() {
         let plain = plain_target(raw);
@@ -473,7 +534,7 @@ fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
             Format::MachO => plain.strip_prefix('_').unwrap_or(plain),
             Format::Elf => plain,
         };
-        if let Some(found) = DIVISION_ROUTINES.iter().find(|name| **name == plain) {
+        if let Some(found) = routines.iter().find(|name| **name == plain) {
             return Some(found);
         }
     }
@@ -484,10 +545,7 @@ fn division_routine(format: Format, insn: &Insn) -> Option<&'static str> {
                 Format::MachO => token.strip_prefix('_').unwrap_or(token),
                 Format::Elf => token,
             };
-            DIVISION_ROUTINES
-                .iter()
-                .copied()
-                .find(|name| *name == token)
+            routines.iter().copied().find(|name| *name == token)
         })
 }
 
@@ -557,19 +615,18 @@ fn division(
             Arch::X86_64 => (
                 matches!(op, "divss" | "divsd" | "divps" | "divpd")
                     || op.starts_with("vdiv")
-                    // x87: fdiv, fdivp, fdivr, fdivrp, fidiv, fidivr and their size suffixes.
+                    // x87: fdiv, fdivp, fdivr, fdivrp, fidiv, fidivr and their size
+                    // suffixes, and the remainder in fprem and fprem1.
                     || op.starts_with("fdiv")
-                    || op.starts_with("fidiv"),
-                X86_DIVISION,
+                    || op.starts_with("fidiv")
+                    || op.starts_with("fprem"),
+                X86_DIVISION.contains(&op),
             ),
-            Arch::Riscv64 => (
-                matches!(op, "fdiv.s" | "fdiv.d" | "fdiv.h" | "fdiv.q"),
-                riscv::DIVISION,
-            ),
+            Arch::Riscv64 => (riscv::float_division(op), riscv::integer_division(op)),
             // `fdivr` is the SVE reversed form.
             Arch::Aarch64 => (
                 matches!(op, "fdiv" | "fdivr") || op.starts_with("fdiv."),
-                AARCH64_DIVISION,
+                AARCH64_DIVISION.contains(&op),
             ),
         };
         if float {
@@ -579,11 +636,18 @@ fn division(
                 insn,
                 "floating-point division instruction",
             ));
-        } else if integer && hardware.contains(&op) {
+        } else if let Some(routine) = division_routine(FLOAT_DIVISION_ROUTINES, format, insn) {
+            outcome.findings.push(finding(
+                shown,
+                rule,
+                insn,
+                format!("reference to the floating-point division routine `{routine}`"),
+            ));
+        } else if integer && hardware {
             outcome
                 .findings
                 .push(finding(shown, rule, insn, "integer division instruction"));
-        } else if integer && let Some(routine) = division_routine(format, insn) {
+        } else if integer && let Some(routine) = division_routine(DIVISION_ROUTINES, format, insn) {
             outcome.findings.push(finding(
                 shown,
                 rule,
@@ -605,10 +669,12 @@ fn division(
     });
 }
 
-fn mnemonics(body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome) {
+fn mnemonics(arch: Arch, body: &Body, rule: &SymbolRule, shown: &str, outcome: &mut Outcome) {
     let before = outcome.findings.len();
+    let listed = rule.forbid_mnemonics.iter();
+    let forbidden: Vec<String> = listed.map(|m| canonical(arch, m.clone())).collect();
     for insn in &body.insns {
-        let listed = rule.forbid_mnemonics.iter().any(|m| {
+        let listed = forbidden.iter().any(|m| {
             let mut pattern = m.split_whitespace();
             pattern.next_back() == Some(base_mnemonic(&insn.mnemonic))
                 && pattern.all(|prefix| insn.mnemonic.split_whitespace().any(|p| p == prefix))

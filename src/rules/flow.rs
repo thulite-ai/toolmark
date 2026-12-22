@@ -22,7 +22,15 @@ pub(crate) fn terminal(arch: Arch, insn: &Insn) -> bool {
                 super::riscv::returns(insn)
                     || matches!(
                         op,
-                        "ebreak" | "c.ebreak" | "unimp" | "c.unimp" | "ecall" | "mret" | "sret"
+                        "ebreak"
+                            | "c.ebreak"
+                            | "unimp"
+                            | "c.unimp"
+                            | "ecall"
+                            | "mret"
+                            | "sret"
+                            | "mnret"
+                            | "dret"
                     )
             }
             Arch::Aarch64 => matches!(
@@ -30,6 +38,8 @@ pub(crate) fn terminal(arch: Arch, insn: &Insn) -> bool {
                 "ret"
                     | "retaa"
                     | "retab"
+                    | "retaasppc"
+                    | "retabsppc"
                     | "eret"
                     | "eretaa"
                     | "eretab"
@@ -74,7 +84,7 @@ pub(crate) fn control(arch: Arch, insn: &Insn) -> Control {
     let returns = match arch {
         Arch::X86_64 => matches!(op, "ret" | "retq" | "retl" | "retw"),
         Arch::Riscv64 => super::riscv::returns(insn),
-        Arch::Aarch64 => matches!(op, "ret" | "retaa" | "retab"),
+        Arch::Aarch64 => matches!(op, "ret" | "retaa" | "retab" | "retaasppc" | "retabsppc"),
     };
     let traps = matches!(
         op,

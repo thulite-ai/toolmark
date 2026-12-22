@@ -2,13 +2,40 @@
 
 use super::{BranchKind, Insn, WipeContext, WipeScan, record_call, split_operands};
 
-pub(super) const DIVISION: &[&str] = &[
+pub(super) const SCALAR_DIVISION: &[&str] = &[
     "div", "divu", "divw", "divuw", "rem", "remu", "remw", "remuw",
 ];
 
+/// The instruction without the prefix of the compressed or a vendor extension,
+/// such as `th.` in `th.vdiv.vv`.
+fn unprefixed(op: &str) -> &str {
+    ["c.", "th.", "nds.", "qc.e.", "qc.", "cv.", "aif."]
+        .iter()
+        .find_map(|prefix| op.strip_prefix(prefix))
+        .unwrap_or(op)
+}
+
+/// The instruction without its operand types, such as `.vx` in `vdivu.vx`.
+fn stem(op: &str) -> &str {
+    unprefixed(op).split('.').next().unwrap_or(op)
+}
+
+pub(super) fn float_division(op: &str) -> bool {
+    matches!(stem(op), "fdiv" | "vfdiv" | "vfrdiv")
+}
+
+pub(super) fn integer_division(op: &str) -> bool {
+    let op = stem(op);
+    SCALAR_DIVISION.contains(&op)
+        || matches!(
+            op,
+            "vdiv" | "vdivu" | "vrem" | "vremu" | "fdivu" | "frem" | "fremu"
+        )
+}
+
 pub(super) fn conditional(op: &str) -> bool {
     matches!(
-        op,
+        unprefixed(op),
         "beq"
             | "bne"
             | "blt"
@@ -25,12 +52,26 @@ pub(super) fn conditional(op: &str) -> bool {
             | "ble"
             | "bgtu"
             | "bleu"
-            | "c.beqz"
-            | "c.bnez"
+            // Compare with a constant (Zibi and vendor extensions) or test one bit.
+            | "beqi"
+            | "bnei"
+            | "blti"
+            | "bgei"
+            | "bltui"
+            | "bgeui"
+            | "beqimm"
+            | "bneimm"
+            | "beqc"
+            | "bnec"
+            | "bbc"
+            | "bbs"
     )
 }
 
 pub(super) fn returns(insn: &Insn) -> bool {
+    if matches!(unprefixed(&insn.mnemonic), "cm.popret" | "cm.popretz") {
+        return true;
+    }
     if !matches!(insn.mnemonic.as_str(), "ret" | "jr" | "c.jr" | "jalr") {
         return false;
     }
@@ -51,8 +92,8 @@ pub(super) fn jump(insn: &Insn) -> bool {
     if returns(insn) {
         return false;
     }
-    match insn.mnemonic.as_str() {
-        "j" | "jr" | "c.j" | "c.jr" | "tail" => true,
+    match unprefixed(&insn.mnemonic) {
+        "j" | "jr" | "tail" | "jump" | "cm.jt" => true,
         "jal" | "jalr" => insn
             .operands
             .split_once(',')
@@ -62,8 +103,10 @@ pub(super) fn jump(insn: &Insn) -> bool {
 }
 
 pub(super) fn call(insn: &Insn) -> bool {
-    matches!(insn.mnemonic.as_str(), "call" | "jal" | "jalr" | "c.jalr")
-        && !returns(insn)
+    matches!(
+        unprefixed(&insn.mnemonic),
+        "call" | "jal" | "jalr" | "cm.jalt"
+    ) && !returns(insn)
         && !jump(insn)
 }
 
@@ -71,7 +114,7 @@ pub(super) fn branch(insn: &Insn) -> Option<BranchKind> {
     let op = insn.mnemonic.as_str();
     if conditional(op) {
         Some(BranchKind::Conditional)
-    } else if matches!(op, "jr" | "c.jr" | "jalr" | "c.jalr") && !returns(insn) {
+    } else if matches!(unprefixed(op), "jr" | "jalr" | "cm.jt" | "cm.jalt") && !returns(insn) {
         Some(if jump(insn) {
             BranchKind::IndirectJump
         } else {

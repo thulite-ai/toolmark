@@ -37,7 +37,7 @@ fn address(st: &State, operand: &str) -> Addr {
 fn alu(op: &str) -> bool {
     timing::allows(TimingProfile::RiscvZkt, op)
         || timing::rv_alias(op)
-        || riscv::DIVISION.contains(&op)
+        || riscv::SCALAR_DIVISION.contains(&op)
         || matches!(op, "c.li" | "c.addi16sp" | "c.addi4spn")
 }
 
