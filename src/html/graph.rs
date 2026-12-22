@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::escape;
+use super::{count, escape};
 use crate::model::{Arch, Body, Insn};
 use crate::rules::flow::{Control, control};
 
 const WIDTH: usize = 500;
 const ROW_STEP: usize = 92;
 const TOP_CENTER: usize = 48;
+const BLOCK_LEFT: usize = 96;
 
 fn leaders(arch: Arch, body: &Body) -> Vec<usize> {
     let n = body.insns.len();
@@ -26,6 +27,21 @@ fn leaders(arch: Arch, body: &Body) -> Vec<usize> {
         }
     }
     starts.into_iter().collect()
+}
+
+/// The lane left of the blocks where a jump from `row` runs.
+const fn lane(row: usize) -> usize {
+    (row % 7).saturating_mul(10).saturating_add(14)
+}
+
+/// The row inside the function that a block's last instruction jumps to.
+fn jump_row(starts: &[usize], ctl: Control) -> Option<usize> {
+    let (Control::Jump(t) | Control::Branch(t)) = ctl else {
+        return None;
+    };
+    let row = starts.binary_search(&t).ok()?;
+    // The last entry is the end of the function, where no block starts.
+    (row.saturating_add(1) < starts.len()).then_some(row)
 }
 
 const fn center(row: usize) -> usize {
@@ -145,9 +161,21 @@ pub(super) fn render(
     } else {
         last_bottom.saturating_add(28)
     };
+    // Without a jump there is nothing left of the blocks, so that part is cut.
+    let left = starts
+        .windows(2)
+        .enumerate()
+        .filter_map(|(row, pair)| {
+            let last = body.insns.get(pair.last()?.checked_sub(1)?)?;
+            jump_row(&starts, control(arch, last)).map(|_| lane(row))
+        })
+        .min()
+        .unwrap_or(BLOCK_LEFT)
+        .saturating_sub(10);
+    let width = WIDTH.saturating_sub(left);
     let _ = write!(
         out,
-        r##"<svg class="cfg" xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" role="group" aria-label="Control flow graph"><defs><marker id="arrow{id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#7c7c8a" d="M0 0L6 3L0 6Z"/></marker></defs>"##
+        r##"<svg class="cfg" xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{left} 0 {width} {height}" role="group" aria-label="Control flow graph"><defs><marker id="arrow{id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path fill="#7c7c8a" d="M0 0L6 3L0 6Z"/></marker></defs>"##
     );
     for (row, pair) in starts.windows(2).enumerate() {
         let &[start, end] = pair else { continue };
@@ -187,11 +215,11 @@ pub(super) fn render(
         let badge = if is_fail { " · FAIL" } else { "" };
         let _ = write!(
             out,
-            r##"<a href="#s{id}i{focus_idx}" class="block"{fail_attr}><title>{}</title><rect x="96" y="{}" width="232" height="60" rx="8"/><text class="blk-hdr" x="108" y="{}">B{row} · {} op(s){badge}</text><text class="blk-op" x="108" y="{}">{label}</text></a>"##,
+            r##"<a href="#s{id}i{focus_idx}" class="block"{fail_attr}><title>{}</title><rect x="{BLOCK_LEFT}" y="{}" width="232" height="60" rx="8"/><text class="blk-hdr" x="108" y="{}">B{row} · {}{badge}</text><text class="blk-op" x="108" y="{}">{label}</text></a>"##,
             escape(&title),
             y.saturating_sub(30),
             y.saturating_sub(6),
-            end.saturating_sub(start),
+            count(end.saturating_sub(start), "op"),
             y.saturating_add(16)
         );
         let mut exit = match ctl {
@@ -201,26 +229,21 @@ pub(super) fn render(
             Control::Leave { .. } => Some("Exit"),
             _ => None,
         };
-        if let Control::Jump(t) | Control::Branch(t) = ctl {
-            if let Ok(to) = starts.binary_search(&t)
-                && t < body.insns.len()
-            {
-                let lane = 14_usize.saturating_add((row % 7).saturating_mul(10));
-                let ty = center(to);
-                let kind = if matches!(ctl, Control::Branch(_)) {
-                    "conditional"
-                } else {
-                    "jump"
-                };
-                let _ = write!(
-                    out,
-                    r#"<path class="edge {kind}" d="M96 {} H{lane} V{} H94" marker-end="url(#arrow{id})"><title>B{row} → B{to} · {kind}</title></path>"#,
-                    y.saturating_add(12),
-                    ty.saturating_sub(12)
-                );
+        if let Some(to) = jump_row(&starts, ctl) {
+            let kind = if matches!(ctl, Control::Branch(_)) {
+                "conditional"
             } else {
-                exit = Some("Outside");
-            }
+                "jump"
+            };
+            let _ = write!(
+                out,
+                r#"<path class="edge {kind}" d="M{BLOCK_LEFT} {} H{} V{} H94" marker-end="url(#arrow{id})"><title>B{row} → B{to} · {kind}</title></path>"#,
+                y.saturating_add(12),
+                lane(row),
+                center(to).saturating_sub(12)
+            );
+        } else if matches!(ctl, Control::Jump(_) | Control::Branch(_)) {
+            exit = Some("Outside");
         }
         if let Some(exit_label) = exit {
             let _ = write!(

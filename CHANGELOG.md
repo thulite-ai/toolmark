@@ -18,6 +18,7 @@
 ### Changed
 
 - Byte wipe floors join paths in linear time. A listing with 4,096 separate wiped spans and 1,000 branches took 15.5 s and now takes 0.42 s (median of five runs).
+- The HTML report draws its control-flow graph at a readable size on phones, shows signs such as `->` and `!=` as typed, and prints graphs and tables in full.
 
 ## 0.3.2 · 2026-12-19
 

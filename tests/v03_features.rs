@@ -625,27 +625,33 @@ fn vein_html_highlights_offending_instructions_cfg_blocks_and_sorts_failures_fir
     assert!(div_text.contains("class=\"fail-row\""));
     assert!(div_text.contains("udiv"));
     assert!(div_text.contains("data-fail=\"1\""));
-    // Check SVG viewBox height exceeds the bottom of every rendered <rect> in the CFG.
+    // The graph's view holds every block and every jump beside them.
     let cfg_start = div_text.find("<svg class=\"cfg\"").unwrap();
     let cfg_end = cfg_start + div_text[cfg_start..].find("</svg>").unwrap();
     let cfg = &div_text[cfg_start..cfg_end];
-    let vb_idx = cfg.find("viewBox=\"0 0 ").unwrap() + "viewBox=\"0 0 ".len();
-    let vb_tail = &cfg[vb_idx..];
-    let vb_end = vb_tail.find('"').unwrap();
-    let vb_parts: Vec<usize> = vb_tail[..vb_end]
-        .split_whitespace()
-        .map(|n| n.parse::<usize>().unwrap())
-        .collect();
-    assert_eq!(vb_parts.len(), 2);
-    let svg_height = vb_parts[1];
-    // Every block rect has height="60"; verify y + 60 < svg_height so last block is never clipped.
-    for part in cfg.split("rect x=\"96\" y=\"").skip(1) {
-        let y_str = &part[..part.find('"').unwrap()];
-        let y: usize = y_str.parse().unwrap();
-        assert!(
-            y + 60 + 20 <= svg_height,
-            "CFG block at y={y} too close to svg_height={svg_height}"
-        );
+    let numbers_after = |mark: &str| -> Vec<Vec<usize>> {
+        cfg.split(mark)
+            .skip(1)
+            .map(|rest| {
+                rest.split(|c: char| !c.is_ascii_digit())
+                    .take(4)
+                    .map_while(|n| n.parse().ok())
+                    .collect()
+            })
+            .collect()
+    };
+    let [view] = numbers_after("viewBox=\"").try_into().unwrap();
+    let &[left, 0, width, height] = view.as_slice() else {
+        panic!("unexpected view {view:?}");
+    };
+    let blocks = numbers_after("<rect x=\"96\" y=\"");
+    let jumps = numbers_after(" H");
+    assert!(blocks.len() > 1 && !jumps.is_empty(), "{cfg}");
+    for block in blocks {
+        assert!(96 + 232 < left + width && block[0] + 60 + 20 <= height);
+    }
+    for jump in jumps {
+        assert!(left < jump[0], "a jump at x={} leaves {view:?}", jump[0]);
     }
 }
 

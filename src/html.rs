@@ -62,6 +62,10 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 fn symbol_failed(sym: &SymbolReport, findings: &[Finding]) -> bool {
     sym.checks.iter().any(|c| !c.passed) || findings.iter().any(|f| f.symbol == sym.shown)
 }
@@ -166,9 +170,9 @@ impl Report {
         let _ = write!(
             out,
             r#"<nav class="bar" aria-label="Thulite"><div class="bar-inner"><div class="brand">{WORDMARK_SVG}<span class="sep" aria-hidden="true"></span><span class="product">TOOLMARK</span></div><div class="bar-meta">{} · {} · v{}</div></div></nav>
-<header class="top"><p class="eyebrow">// {} · {} · 0 external crates · offline inspection report</p><h1>toolmark<span class="period">.</span></h1><p class="lead">{}</p></header>
+<header class="top"><p class="eyebrow">{} · {} · offline report</p><h1>toolmark<span class="period">.</span></h1><p class="lead">{}</p></header>
 <main>
-<section class="result" data-state="{verdict_state}" aria-label="Verdict"><div class="verdict"><p class="status" role="status">{verdict_label}</p><p class="counts">exit {} · {} failing of {} symbol(s) · {} finding(s) · {} error(s)</p></div></section>"#,
+<section class="result" data-state="{verdict_state}" aria-label="Verdict"><div class="verdict"><p class="status" role="status">{verdict_label}</p><p class="counts">exit {} · {failing_sym_count} of {} failing · {} · {}</p></div></section>"#,
             escape(&self.target),
             self.mode,
             env!("CARGO_PKG_VERSION"),
@@ -176,10 +180,9 @@ impl Report {
             self.input_kind,
             escape(self.claim()),
             verdict.exit_code(),
-            failing_sym_count,
-            self.symbols.len(),
-            self.failures.len(),
-            self.errors.len()
+            count(self.symbols.len(), "symbol"),
+            count(self.failures.len(), "finding"),
+            count(self.errors.len(), "error")
         );
 
         // Single quiet monochrome jump bar matching scopedrift presets (no duplicate chip rows).

@@ -21,7 +21,7 @@
   --state: var(--hornblende);
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; font-variant-ligatures: no-contextual !important; }
 
 ::selection { background: var(--selection); color: var(--calcite); }
 
@@ -83,7 +83,8 @@ html, body {
   align-items: center;
   justify-content: space-between;
   min-height: 60px;
-  gap: 16px;
+  padding-block: 10px;
+  gap: 8px 16px;
 }
 
 .brand {
@@ -508,11 +509,10 @@ button:hover {
   max-height: 520px;
 }
 
+/* Kept at its own size, so its text stays readable: a narrow box scrolls. */
 svg.cfg {
   display: block;
   margin: 0 auto;
-  max-width: 100%;
-  height: auto;
 }
 
 svg.cfg text {
@@ -592,6 +592,7 @@ th, td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+  white-space: nowrap;
 }
 
 tbody tr:last-child td { border-bottom: 0; }
@@ -666,6 +667,10 @@ details.scope-box p {
   max-width: 82ch;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .grain { display: none; }
   .bar { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--ink-0); }
@@ -685,6 +690,12 @@ details.scope-box p {
   .top { padding-top: 24px; }
   .columns { grid-template-columns: minmax(0, 1fr); }
   .bytes { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
+@media print {
+  .sky, .grain { display: none; }
+  .bar { position: static; background: var(--ink-0); }
+  .graph, .scroll { max-height: none; overflow: visible; }
+  svg.cfg { max-width: 100%; height: auto; }
 }
 .bytes button[aria-pressed=true] { outline: 2px solid var(--calcite); outline-offset: 2px; }
 .range output a {
