@@ -527,3 +527,27 @@ fn byte_floor_options_are_checked() {
         assert!(error.0.contains(needle), "{entry}: {error}");
     }
 }
+
+#[test]
+fn a_zero_written_to_one_lane_leaves_the_rest_unknown() {
+    // Twelve of the sixteen bytes come from `*x1`.
+    for lane in [
+        "mov v0.s[1], wzr",
+        "mov v0.d[0], xzr",
+        "mov v0.s[3], v1.s[0]",
+    ] {
+        let body =
+            format!("movi v1.2d, #0\nldr q0, [x1]\n{lane}\nstr q0, [x0]\nstr xzr, [x0, #16]\nret");
+        assert_eq!(counted(ARM, "arg0", &body), 8, "{lane}");
+        assert!(!passes(ARM, "arg0", 24, &body), "{lane}");
+    }
+    // A whole-register move of a zero register still counts.
+    assert_eq!(
+        counted(
+            ARM,
+            "arg0",
+            "movi v1.2d, #0\nmov v0.16b, v1.16b\nstr q0, [x0]\nret"
+        ),
+        16
+    );
+}

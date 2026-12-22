@@ -2329,7 +2329,7 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
         }
         _ => insn.slot_symbol.clone().map(Val::Sym),
     };
-    let val = if dst.starts_with('v') && m == "mov" {
+    let val = if dst.starts_with('v') && m == "mov" && !lane {
         second.filter(|s| a64_zero(st, s)).map(|_| Val::Zeros(16))
     } else {
         val

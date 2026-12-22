@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- AArch64 `mov v0.s[1], wzr` and other single-lane moves no longer mark the whole vector register as zero. A later `str q0` could count 16 zero bytes when only 4 were written.
+
 ## 0.3.2 · 2026-12-19
 
 Select a byte in a wipe report and follow links to the recorded stores. Ambiguous control flow shows possible sites, with no claim that a single write ran last.
