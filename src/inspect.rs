@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::asm;
-use crate::binsym::{self, BinaryKind, BinarySymbols};
+use crate::binsym::{self, BinaryKind, BinarySymbol, BinarySymbols};
 use crate::demangle::{display, plain_target, spellings};
 use crate::model::{Arch, Body, Format, InputKind, Insn, Mode};
 use crate::objdump::{self, Decoded, Range, RangeDump, Symbol};
@@ -28,6 +28,70 @@ struct AuditedSymbol {
     module: Option<String>,
     section: String,
     defined: bool,
+    format: Format,
+}
+
+impl AuditedSymbol {
+    fn of_file(symbol: &BinarySymbol, format: Format) -> Self {
+        // The import and export tables of a program hold the plain name.
+        let imported = symbol.module.is_some() && symbol.section != binsym::IMPORT_MEMBER;
+        let plain = imported || symbol.section == "export";
+        Self {
+            raw: symbol.name.clone(),
+            module: symbol.module.clone(),
+            section: symbol.section.clone(),
+            defined: symbol.defined,
+            format: if plain { Format::Elf } else { format },
+        }
+    }
+}
+
+/// An audited symbol with everything a pattern may call it.
+struct Named<'a> {
+    symbol: &'a AuditedSymbol,
+    /// Every raw name that leads to it, such as `memcpy@GLIBC_2.14` and
+    /// `memcpy@GLIBC_2.2.5`.
+    raw: Vec<&'a str>,
+    /// Its other spellings.
+    spellings: Vec<String>,
+}
+
+impl<'a> Named<'a> {
+    fn new(symbol: &'a AuditedSymbol) -> Self {
+        let plain = plain_target(&symbol.raw);
+        let mut spellings = spellings(plain, symbol.format);
+        if let Some(module) = &symbol.module {
+            spellings.push(format!("{module}::{plain}"));
+        }
+        Self {
+            symbol,
+            raw: vec![&symbol.raw],
+            spellings,
+        }
+    }
+
+    /// The raw name under which `pattern` finds this symbol.
+    fn found_by(&self, pattern: &str) -> Option<&'a str> {
+        let module = self.symbol.module.as_deref();
+        let matches = |raw: &&str| {
+            glob_match(pattern, raw)
+                || module.is_some_and(|module| glob_match(pattern, &format!("{module}::{raw}")))
+        };
+        let spelled = self.spellings.iter().any(|name| glob_match(pattern, name));
+        let raw = self.raw.iter().copied();
+        raw.clone()
+            .find(|raw| matches(raw))
+            .or_else(|| raw.take(1).find(|_| spelled))
+    }
+
+    /// The name to show for a symbol found as `raw`.
+    fn shown(&self, raw: &str) -> String {
+        let shown = display(plain_target(raw), self.symbol.format);
+        match &self.symbol.module {
+            Some(module) => format!("{module}::{shown}"),
+            None => shown,
+        }
+    }
 }
 
 /// A function a policy entry can select.
@@ -149,33 +213,12 @@ fn plan(policy: &Policy, candidates: &[Candidate], report: &mut Report) -> Vec<(
     pairs
 }
 
-fn symbol_matches_pattern(sym: &AuditedSymbol, format: Format, pattern: &str) -> bool {
-    let plain = plain_target(&sym.raw);
-    if glob_match(pattern, &sym.raw)
-        || glob_match(pattern, plain)
-        || spellings(plain, format)
-            .iter()
-            .any(|spelling| glob_match(pattern, spelling))
-    {
-        return true;
-    }
-    if let Some(module) = &sym.module {
-        let qualified_raw = format!("{module}::{}", sym.raw);
-        let qualified_plain = format!("{module}::{plain}");
-        if glob_match(pattern, &qualified_raw) || glob_match(pattern, &qualified_plain) {
-            return true;
-        }
-    }
-    false
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "forbid_symbols and require_symbols share the deduplicated symbol inventory"
 )]
 fn audit_symbol_closure(
     policy: &Policy,
-    format: Format,
     symbols: &[AuditedSymbol],
     source_label: &str,
     report: &mut Report,
@@ -183,15 +226,15 @@ fn audit_symbol_closure(
     if policy.forbid_symbols.is_empty() && policy.require_symbols.is_empty() {
         return;
     }
-    let mut seen: BTreeSet<(String, Option<String>, bool)> = BTreeSet::new();
-    let mut deduped: Vec<&AuditedSymbol> = Vec::with_capacity(symbols.len());
-    for sym in symbols {
-        let plain = plain_target(&sym.raw);
-        if plain.is_empty() || plain.starts_with('$') {
-            continue;
-        }
-        if seen.insert((plain.to_owned(), sym.module.clone(), sym.defined)) {
-            deduped.push(sym);
+    let mut seen: BTreeMap<(&str, Option<&str>, bool), usize> = BTreeMap::new();
+    let mut deduped: Vec<Named<'_>> = Vec::new();
+    for sym in symbols.iter().filter(|sym| !sym.raw.is_empty()) {
+        let key = (plain_target(&sym.raw), sym.module.as_deref(), sym.defined);
+        let at = *seen.entry(key).or_insert(deduped.len());
+        match deduped.get_mut(at) {
+            Some(named) if named.raw.contains(&sym.raw.as_str()) => {}
+            Some(named) => named.raw.push(&sym.raw),
+            None => deduped.push(Named::new(sym)),
         }
     }
     if deduped.is_empty() {
@@ -200,7 +243,7 @@ fn audit_symbol_closure(
         ));
         return;
     }
-    let defined_count = deduped.iter().filter(|s| s.defined).count();
+    let defined_count = deduped.iter().filter(|s| s.symbol.defined).count();
     let undef_count = deduped.len().saturating_sub(defined_count);
     report.facts.push(format!(
         "symbol closure audited {} ({defined_count} defined, {undef_count} undefined/imported)",
@@ -211,27 +254,23 @@ fn audit_symbol_closure(
         let mut matched = 0_usize;
         let mut observed = Vec::new();
         for pattern in &policy.forbid_symbols {
-            for sym in &deduped {
-                if !symbol_matches_pattern(sym, format, pattern) {
+            for named in &deduped {
+                let Some(raw) = named.found_by(pattern) else {
                     continue;
-                }
+                };
                 matched = matched.saturating_add(1);
-                let plain = plain_target(&sym.raw);
-                let shown = display(plain, format);
+                let sym = named.symbol;
                 let kind = if sym.defined {
                     "defined"
                 } else {
                     "undefined/imported"
                 };
-                let label = match &sym.module {
-                    Some(module) => format!("{module}::{shown}"),
-                    None => shown.clone(),
-                };
+                let label = named.shown(raw);
                 report.failures.push(Finding {
                     symbol: label.clone(),
                     rule: "forbid_symbols",
                     at: format!("{source_label} ({})", sym.section),
-                    instruction: sym.raw.clone(),
+                    instruction: raw.to_owned(),
                     detail: format!(
                         "forbidden symbol pattern `{pattern}` matched {kind} symbol `{label}`"
                     ),
@@ -264,14 +303,10 @@ fn audit_symbol_closure(
         for pattern in &policy.require_symbols {
             let mut hits = 0_usize;
             let mut first = String::new();
-            for sym in &deduped {
-                if symbol_matches_pattern(sym, format, pattern) {
+            for named in &deduped {
+                if let Some(raw) = named.found_by(pattern) {
                     if hits == 0 {
-                        let shown = display(plain_target(&sym.raw), format);
-                        first = match &sym.module {
-                            Some(module) => format!("{module}::{shown}"),
-                            None => shown,
-                        };
+                        first = named.shown(raw);
                     }
                     hits = hits.saturating_add(1);
                 }
@@ -829,6 +864,7 @@ pub fn inspect_asm(
                 module: None,
                 section: ".text".to_owned(),
                 defined: true,
+                format,
             });
             for alias in &function.body.aliases {
                 defined_names.insert(plain_target(alias).to_owned());
@@ -837,6 +873,7 @@ pub fn inspect_asm(
                     module: None,
                     section: ".text".to_owned(),
                     defined: true,
+                    format,
                 });
             }
         }
@@ -850,12 +887,13 @@ pub fn inspect_asm(
                             module: None,
                             section: "extern".to_owned(),
                             defined: false,
+                            format,
                         });
                     }
                 }
             }
         }
-        audit_symbol_closure(policy, format, &audited, "assembly", &mut report);
+        audit_symbol_closure(policy, &audited, "assembly", &mut report);
     }
 
     let mut selected = Vec::new();
@@ -985,19 +1023,21 @@ fn inspect_binary_symbols_only(
     parsed: &BinarySymbols,
     source_lines: bool,
 ) -> Result<Report, String> {
-    let (target_str, arch) = if parsed.kind == BinaryKind::Wasm {
-        (
-            target.unwrap_or("wasm32-unknown-unknown").to_owned(),
-            Arch::X86_64,
-        )
-    } else if let Some(t) = target {
-        (t.to_owned(), target_arch(t)?)
-    } else if let Some(arch) = parsed.arch {
-        (arch.name().to_owned(), arch)
-    } else {
-        let host = host_triple().unwrap_or_else(|| "x86_64-unknown-linux-gnu".to_owned());
-        let arch = Arch::from_triple(&host).unwrap_or(Arch::X86_64);
-        (host, arch)
+    // No instruction is read, so any file with readable names will do. Where
+    // the rules know no name for its architecture, the target says it.
+    let named = target.and_then(Arch::from_triple);
+    let arch = parsed.arch.or(named).unwrap_or(Arch::X86_64);
+    let target_str = match (target, parsed.arch) {
+        (Some(target), Some(arch)) if named != Some(arch) => {
+            return Err(format!(
+                "the artifact is {} but the target `{target}` does not name {arch}",
+                parsed.format_label
+            ));
+        }
+        (Some(target), _) => target.to_owned(),
+        (None, _) if parsed.kind == BinaryKind::Wasm => "wasm32-unknown-unknown".to_owned(),
+        (None, Some(arch)) => arch.name().to_owned(),
+        (None, None) => parsed.format_label.clone(),
     };
     let mut report = new_report(
         Mode::Linked,
@@ -1027,20 +1067,9 @@ fn inspect_binary_symbols_only(
     let audited: Vec<AuditedSymbol> = parsed
         .symbols
         .iter()
-        .map(|s| AuditedSymbol {
-            raw: s.name.clone(),
-            module: s.module.clone(),
-            section: s.section.clone(),
-            defined: s.defined,
-        })
+        .map(|symbol| AuditedSymbol::of_file(symbol, parsed.name_format))
         .collect();
-    audit_symbol_closure(
-        policy,
-        parsed.name_format,
-        &audited,
-        "symbol table",
-        &mut report,
-    );
+    audit_symbol_closure(policy, &audited, "symbol table", &mut report);
     Ok(finish(report))
 }
 
@@ -1059,8 +1088,21 @@ fn note_unnamed(policy: &Policy, report: &mut Report, note: &str) {
     }
 }
 
-/// A symbol the reader could not read may be the one a closure rule forbids.
-fn refuse_unread(report: &mut Report, gaps: &binsym::Gaps) {
+/// Whether `symbol` marks a place where code and data meet (`$x`, `$d`) and
+/// names neither.
+fn is_mark(arch: Arch, symbol: &Symbol) -> bool {
+    arch != Arch::X86_64 && !symbol.is_function && binsym::is_mapping_symbol(&symbol.name)
+}
+
+/// A symbol the reader could not read, or that has no name, may be the one a
+/// closure rule forbids.
+fn report_gaps(policy: &Policy, report: &mut Report, gaps: &binsym::Gaps) {
+    for note in &gaps.unnamed {
+        note_unnamed(policy, report, note);
+    }
+    for limit in &gaps.limits {
+        report.facts.push(format!("non-claim: {limit}"));
+    }
     for part in &gaps.unread {
         report.errors.push(format!(
             "{part}, so artifact symbol-closure rules cannot be verified"
@@ -1092,10 +1134,7 @@ pub(crate) fn inspect_artifact(
     {
         let mut report =
             inspect_binary_symbols_only(policy, policy_path, target, input, parsed, source_lines)?;
-        for note in &gaps.unnamed {
-            note_unnamed(policy, &mut report, note);
-        }
-        refuse_unread(&mut report, &gaps);
+        report_gaps(policy, &mut report, &gaps);
         return Ok(report);
     }
     if !policy.symbols.is_empty()
@@ -1158,7 +1197,7 @@ pub(crate) fn inspect_artifact(
         |ranges| objdump::disassemble_with_source_lines(&objdump, artifact, ranges, source_lines),
     )?;
     if closure_rules {
-        refuse_unread(&mut report, &gaps);
+        report_gaps(policy, &mut report, &gaps);
     }
     if source_lines && !report.symbols.is_empty() {
         let has_source_lines = report
@@ -1329,12 +1368,13 @@ fn inspect_linked_text_internal(
     if !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty() {
         let mut audited: Vec<AuditedSymbol> = Vec::new();
         for sym in &table.symbols {
-            if !sym.name.is_empty() && !sym.name.starts_with('$') {
+            if !is_mark(arch, sym) {
                 audited.push(AuditedSymbol {
                     raw: sym.name.clone(),
                     module: None,
                     section: sym.section.clone(),
                     defined: sym.section != "*UND*",
+                    format,
                 });
             }
         }
@@ -1344,22 +1384,17 @@ fn inspect_linked_text_internal(
                 module: None,
                 section: "*UND*".to_owned(),
                 defined: false,
+                format,
             });
         }
         if let Some(parsed) = bin_syms {
             if parsed.kind == BinaryKind::Elf && !parsed.elf_has_symtab && parsed.elf_has_dynsym {
                 note_unnamed(policy, &mut report, STRIPPED_ELF);
             }
-            for sym in &parsed.symbols {
-                audited.push(AuditedSymbol {
-                    raw: sym.name.clone(),
-                    module: sym.module.clone(),
-                    section: sym.section.clone(),
-                    defined: sym.defined,
-                });
-            }
+            let symbols = parsed.symbols.iter();
+            audited.extend(symbols.map(|symbol| AuditedSymbol::of_file(symbol, format)));
         }
-        audit_symbol_closure(policy, format, &audited, "symbol table", &mut report);
+        audit_symbol_closure(policy, &audited, "symbol table", &mut report);
     }
 
     // Functions that share member, section and address share one body.
@@ -1372,8 +1407,7 @@ fn inspect_linked_text_internal(
                 .or_default()
                 .push(symbol);
         }
-        // Mapping symbols (`$x`, `$d`) mark code and data, not symbol starts.
-        if !symbol.name.starts_with('$') && symbol.section != "*UND*" {
+        if !is_mark(arch, symbol) && symbol.section != "*UND*" {
             addresses
                 .entry((&symbol.member, &symbol.section))
                 .or_default()

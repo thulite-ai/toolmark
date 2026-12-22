@@ -5,7 +5,10 @@
 //! `.dynsym`, Mach-O `LC_SYMTAB`, PE export/import/COFF tables, static archives,
 //! and WebAssembly import/export/`name` sections without external crates.
 
-use crate::model::{Arch, Format, InputKind};
+mod functions;
+
+use self::functions::Named;
+use crate::model::{Arch, Format, InputKind, coff_header};
 use crate::report::count;
 
 /// Container format recognized by [`parse`].
@@ -15,7 +18,7 @@ pub enum BinaryKind {
     Elf,
     /// 64-bit Mach-O or universal (fat) Mach-O binary.
     MachO,
-    /// Portable Executable (PE32 / PE32+).
+    /// Portable Executable (PE32 / PE32+), or a COFF object file.
     Pe,
     /// WebAssembly binary module.
     Wasm,
@@ -62,6 +65,7 @@ pub struct BinarySymbols {
     /// Architecture when known to toolmark's instruction model.
     pub arch: Option<Arch>,
     /// Symbol naming convention (`Format::MachO` strips one leading `_`).
+    /// 32-bit Windows objects have it too. Import and export tables do not.
     pub name_format: Format,
     /// Whether an ELF binary had a static `.symtab` section (false if stripped).
     pub elf_has_symtab: bool,
@@ -92,6 +96,8 @@ pub(crate) struct Gaps {
     /// Symbols a whole file leaves without a name, such as the internal
     /// functions of a stripped module.
     pub unnamed: Vec<String>,
+    /// What a complete reading of the names still does not cover.
+    pub limits: Vec<String>,
 }
 
 impl Gaps {
@@ -114,6 +120,24 @@ impl Gaps {
     }
 }
 
+/// Whether `name` is one of the marks that Arm, AArch64 and RISC-V files keep
+/// where code and data meet: `$a`, `$d`, `$t` or `$x`, alone, with a number
+/// (`$d.12`) or with a RISC-V instruction set (`$xrv64i2p1_m2p0`).
+pub(crate) fn is_mapping_symbol(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix('$')
+        .and_then(|name| name.strip_prefix(['a', 'd', 't', 'x']))
+    else {
+        return false;
+    };
+    let set = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    rest.is_empty()
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+        || (rest.starts_with("rv") && name.starts_with("$x") && rest.bytes().all(set))
+}
+
 /// [`parse`], and also lists what could not be read.
 pub(crate) fn parse_checked(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     if bytes.starts_with(b"!<arch>\n") {
@@ -131,7 +155,10 @@ pub(crate) fn parse_checked(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbo
     if bytes.starts_with(b"MZ") {
         return parse_pe(bytes, gaps);
     }
-    None
+    if let Some(symbol) = import_member(bytes) {
+        return Some(symbol);
+    }
+    parse_coff(bytes, gaps)
 }
 
 fn read_u16(bytes: &[u8], at: usize, le: bool) -> Option<u16> {
@@ -298,6 +325,9 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps) -> BinarySymbols {
 fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const SHT_SYMTAB: u32 = 2;
     const SHT_DYNSYM: u32 = 11;
+    const ET_EXEC: u16 = 2;
+    const ET_DYN: u16 = 3;
+    const STB_LOCAL: u8 = 0;
     const STT_SECTION: u8 = 3;
     const STT_FILE: u8 = 4;
 
@@ -309,9 +339,9 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     };
     let e_machine = read_u16(bytes, 18, le)?;
     let arch = match e_machine {
-        62 => Some(Arch::X86_64),
-        183 => Some(Arch::Aarch64),
-        243 => Some(Arch::Riscv64),
+        62 if class == 2 => Some(Arch::X86_64),
+        183 if class == 2 => Some(Arch::Aarch64),
+        243 if class == 2 => Some(Arch::Riscv64),
         _ => None,
     };
     let is_64 = match class {
@@ -334,6 +364,7 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         )
     };
 
+    let mut named = Named::default();
     let sh_entry_range = |idx: usize| -> Option<(u32, usize, usize, usize, usize)> {
         let off = idx.checked_mul(sh_stride)?.checked_add(shoff)?;
         if is_64 {
@@ -418,7 +449,7 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                 let Some(pos) = sym_i.checked_mul(entsize) else {
                     break;
                 };
-                let (st_name, st_info, st_shndx) = if is_64 {
+                let (st_name, st_info, st_shndx, st_value) = if is_64 {
                     let Some(st_name) = read_u32(symtab, pos, le) else {
                         break;
                     };
@@ -428,7 +459,10 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     let Some(st_shndx) = read_u16(symtab, pos.saturating_add(6), le) else {
                         break;
                     };
-                    (st_name, st_info, st_shndx)
+                    let Some(st_value) = read_u64(symtab, pos.saturating_add(8), le) else {
+                        break;
+                    };
+                    (st_name, st_info, st_shndx, st_value)
                 } else {
                     let Some(st_name) = read_u32(symtab, pos, le) else {
                         break;
@@ -439,7 +473,10 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     let Some(st_shndx) = read_u16(symtab, pos.saturating_add(14), le) else {
                         break;
                     };
-                    (st_name, st_info, st_shndx)
+                    let Some(st_value) = read_u32(symtab, pos.saturating_add(4), le) else {
+                        break;
+                    };
+                    (st_name, st_info, st_shndx, u64::from(st_value))
                 };
                 let st_type = st_info & 0x0f;
                 if st_type == STT_SECTION || st_type == STT_FILE {
@@ -464,11 +501,14 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                             .to_owned(),
                     );
                 }
-                // Skip Arm/AArch64/RV mapping markers ($x, $d, $a, $t).
-                if name.starts_with('$') {
+                // Mapping symbols are local, have no type and name no code.
+                if st_info == 0 && matches!(e_machine, 40 | 183 | 243) && is_mapping_symbol(&name) {
                     continue;
                 }
                 let defined = st_shndx != 0;
+                if defined {
+                    named.add(st_value, st_info >> 4 == STB_LOCAL);
+                }
                 symbols.push(BinarySymbol {
                     name,
                     module: None,
@@ -481,6 +521,13 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                 });
             }
         }
+    }
+
+    // Without `.symtab` the file is stripped in any case.
+    if elf_has_symtab && matches!(read_u16(bytes, 16, le)?, ET_EXEC | ET_DYN) {
+        let jumps = elf_jumps(bytes, (is_64, le), (shoff, sh_stride, shnum));
+        let starts = functions::elf_starts(bytes, (is_64, le), &jumps);
+        named.report("ELF file", starts.as_deref(), gaps);
     }
 
     let bits = if is_64 { "elf64" } else { "elf32" };
@@ -504,6 +551,39 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     })
 }
 
+/// The address and size of the sections with the jumps to imported functions,
+/// which have unwind data and no names.
+fn elf_jumps(
+    bytes: &[u8],
+    (is_64, le): (bool, bool),
+    (first, len, count): (usize, usize, usize),
+) -> Vec<(u64, u64)> {
+    let header = |idx: usize| idx.checked_mul(len)?.checked_add(first);
+    // The offsets in a section header of 64 and of 32 bits.
+    let number = |at: usize, wide: usize, narrow: usize| {
+        if is_64 {
+            read_u64(bytes, at.checked_add(wide)?, le)
+        } else {
+            read_u32(bytes, at.checked_add(narrow)?, le).map(u64::from)
+        }
+    };
+    let names = read_u16(bytes, if is_64 { 62 } else { 50 }, le)
+        .and_then(|idx| header(usize::from(idx)))
+        .and_then(|at| usize::try_from(number(at, 24, 16)?).ok())
+        .and_then(|at| bytes.get(at..))
+        .unwrap_or(&[]);
+    let section = |at| {
+        let name = names.get(usize::try_from(read_u32(bytes, at, le)?).ok()?..)?;
+        let jump = name.starts_with(b".plt") || name.starts_with(b".iplt");
+        jump.then_some((number(at, 16, 12)?, number(at, 32, 20)?))
+    };
+    // A damaged file can claim any number of sections.
+    (0..count)
+        .map_while(|idx| header(idx).filter(|at| *at < bytes.len()))
+        .filter_map(section)
+        .collect()
+}
+
 fn is_macho_magic(bytes: &[u8]) -> bool {
     matches!(
         bytes.get(0..4),
@@ -512,41 +592,68 @@ fn is_macho_magic(bytes: &[u8]) -> bool {
 }
 
 fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
-    let magic = bytes.get(0..4)?;
-    if magic == [0xca, 0xfe, 0xba, 0xbe] {
-        // Fat / universal Mach-O (32-bit offsets).
-        let nfat = usize::try_from(read_u32(bytes, 4, false)?).ok()?;
-        if nfat == 0 {
-            return None;
-        }
-        let mut combined: Option<BinarySymbols> = None;
-        if nfat > 32 {
-            gaps.skipped(format!(
-                "Mach-O universal file lists {nfat} slices; only the first 32 were read"
-            ));
-        }
-        for idx in 0..nfat.min(32) {
-            let entry = 8_usize.checked_add(idx.checked_mul(20)?)?;
-            let off = usize::try_from(read_u32(bytes, entry.checked_add(8)?, false)?).ok()?;
-            let size = usize::try_from(read_u32(bytes, entry.checked_add(12)?, false)?).ok()?;
-            let slice = bytes.get(off..off.checked_add(size)?)?;
-            let parsed = parse_macho_64(slice, gaps);
-            if parsed.is_none() {
-                gaps.skipped(format!(
-                    "Mach-O universal slice {idx} is not a readable 64-bit Mach-O file"
-                ));
-            }
-            if let Some(parsed) = parsed {
-                if let Some(acc) = combined.as_mut() {
-                    acc.symbols.extend(parsed.symbols);
-                } else {
-                    combined = Some(parsed);
-                }
-            }
-        }
-        return combined;
+    // A universal file lists its slices with 32-bit or with 64-bit offsets.
+    let wide = match bytes.get(0..4)? {
+        [0xca, 0xfe, 0xba, 0xbe] => false,
+        [0xca, 0xfe, 0xba, 0xbf] => true,
+        _ => return parse_macho_64(bytes, gaps),
+    };
+    let nfat = usize::try_from(read_u32(bytes, 4, false)?).ok()?;
+    if nfat > 32 {
+        gaps.skipped(format!(
+            "Mach-O universal file lists {nfat} slices; only the first 32 were read"
+        ));
     }
-    parse_macho_64(bytes, gaps)
+    let mut combined: Option<BinarySymbols> = None;
+    let mut labels = Vec::new();
+    for idx in 0..nfat.min(32) {
+        let entry = idx.checked_mul(if wide { 32 } else { 20 })?;
+        let place = entry.checked_add(16)?;
+        let (off, size) = if wide {
+            (
+                read_u64(bytes, place, false)?,
+                read_u64(bytes, place.checked_add(8)?, false)?,
+            )
+        } else {
+            (
+                u64::from(read_u32(bytes, place, false)?),
+                u64::from(read_u32(bytes, place.checked_add(4)?, false)?),
+            )
+        };
+        let (off, size) = (usize::try_from(off).ok()?, usize::try_from(size).ok()?);
+        let slice = bytes.get(off..off.checked_add(size)?)?;
+        let Some(parsed) = parse_macho_64(slice, gaps) else {
+            gaps.skipped(format!(
+                "Mach-O universal slice {idx} is not a readable 64-bit Mach-O file"
+            ));
+            continue;
+        };
+        labels.push(parsed.format_label.replace("mach-o ", ""));
+        if let Some(all) = combined.as_mut() {
+            all.symbols.extend(parsed.symbols);
+        } else {
+            combined = Some(parsed);
+        }
+    }
+    let mut combined = combined?;
+    combined.format_label = format!("mach-o universal ({})", labels.join(", "));
+    Some(combined)
+}
+
+/// One entry of a Mach-O symbol table.
+struct Nlist {
+    name: usize,
+    kind: u8,
+    value: u64,
+}
+
+fn read_nlist(bytes: &[u8], table: usize, idx: usize, le: bool) -> Option<Nlist> {
+    let at = table.checked_add(idx.checked_mul(16)?)?;
+    Some(Nlist {
+        name: usize::try_from(read_u32(bytes, at, le)?).ok()?,
+        kind: *bytes.get(at.checked_add(4)?)?,
+        value: read_u64(bytes, at.checked_add(8)?, le)?,
+    })
 }
 
 #[allow(
@@ -555,9 +662,15 @@ fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
 )]
 fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const LC_SYMTAB: u32 = 0x2;
+    const LC_SEGMENT_64: u32 = 0x19;
+    const LC_FUNCTION_STARTS: u32 = 0x26;
+    const N_EXT: u8 = 0x01;
     const N_STAB: u8 = 0xe0;
     const N_TYPE: u8 = 0x0e;
     const N_UNDF: u8 = 0x00;
+    const N_INDR: u8 = 0x0a;
+    const N_PBUD: u8 = 0x0c;
+    const N_SECT: u8 = 0x0e;
 
     let le = match bytes.get(0..4)? {
         [0xcf, 0xfa, 0xed, 0xfe] => true,
@@ -565,6 +678,7 @@ fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         _ => return None,
     };
     let cputype = read_u32(bytes, 4, le)?;
+    let filetype = read_u32(bytes, 12, le)?;
     let ncmds = usize::try_from(read_u32(bytes, 16, le)?).ok()?;
     let arch = match cputype {
         0x0100_0007 => Some(Arch::X86_64),
@@ -573,6 +687,9 @@ fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     };
 
     let mut symbols = Vec::new();
+    let mut named = Named::default();
+    let mut text = None;
+    let mut starts = None;
     let mut off = 32_usize; // sizeof(mach_header_64)
     for idx in 0..ncmds {
         let Some(cmd) = read_u32(bytes, off, le) else {
@@ -595,15 +712,25 @@ fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
             ));
             break;
         }
-        if cmd == LC_SYMTAB && cmdsize < 24 {
+        let word = |field: usize| read_u32(bytes, off.checked_add(field)?, le);
+        let size = |field: usize| word(field).and_then(|v| usize::try_from(v).ok());
+        if cmd == LC_SEGMENT_64
+            && bytes.get(off.checked_add(8)?..off.checked_add(24)?)
+                == Some(b"__TEXT\0\0\0\0\0\0\0\0\0\0")
+        {
+            text = Some((
+                read_u64(bytes, off.checked_add(24)?, le)?,
+                read_u64(bytes, off.checked_add(40)?, le)?,
+            ));
+        } else if cmd == LC_FUNCTION_STARTS {
+            let start = size(8)?;
+            starts = bytes.get(start..start.checked_add(size(12)?)?);
+        } else if cmd == LC_SYMTAB && cmdsize < 24 {
             gaps.skipped(format!(
                 "Mach-O symbol table command has a size of {cmdsize} bytes"
             ));
         } else if cmd == LC_SYMTAB {
-            let symoff = usize::try_from(read_u32(bytes, off.checked_add(8)?, le)?).ok()?;
-            let nsyms = usize::try_from(read_u32(bytes, off.checked_add(12)?, le)?).ok()?;
-            let stroff = usize::try_from(read_u32(bytes, off.checked_add(16)?, le)?).ok()?;
-            let strsize = usize::try_from(read_u32(bytes, off.checked_add(20)?, le)?).ok()?;
+            let (symoff, nsyms, stroff, strsize) = (size(8)?, size(12)?, size(16)?, size(20)?);
             let strtab = stroff
                 .checked_add(strsize)
                 .and_then(|end| bytes.get(stroff..end));
@@ -612,28 +739,28 @@ fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                     "Mach-O string table ({strsize} bytes at offset {stroff}) lies outside the file"
                 ));
             }
-            if let Some(strtab) = strtab {
-                for sym_i in 0..nsyms {
-                    let entry = sym_i
-                        .checked_mul(16)
-                        .and_then(|d| symoff.checked_add(d))
-                        .and_then(|pos| Some((pos, read_u32(bytes, pos, le)?)))
-                        .and_then(|(pos, strx)| {
-                            Some((
-                                usize::try_from(strx).ok()?,
-                                *bytes.get(pos.checked_add(4)?)?,
-                            ))
-                        });
-                    let Some((n_strx, n_type)) = entry else {
-                        gaps.skipped(format!(
-                            "Mach-O symbol table lists {nsyms} entries and entry {sym_i} lies outside the file"
-                        ));
-                        break;
-                    };
-                    if (n_type & N_STAB) != 0 {
-                        continue;
-                    }
-                    let name = match read_name(strtab, n_strx) {
+            for sym_i in 0..strtab.map_or(0, |_| nsyms) {
+                let Some(entry) = read_nlist(bytes, symoff, sym_i, le) else {
+                    gaps.skipped(format!(
+                        "Mach-O symbol table lists {nsyms} entries and entry {sym_i} lies outside the file"
+                    ));
+                    break;
+                };
+                if (entry.kind & N_STAB) != 0 {
+                    continue;
+                }
+                let kind = entry.kind & N_TYPE;
+                // An undefined symbol with a value is a common one, which has a
+                // size and no place yet. An indirect one is another name for
+                // the symbol whose name its value points to.
+                let defined = kind != N_PBUD && (kind != N_UNDF || entry.value != 0);
+                let other = (kind == N_INDR).then(|| usize::try_from(entry.value));
+                let spelled = [
+                    Some((entry.name, defined)),
+                    other.map(|name| (name.unwrap_or(usize::MAX), false)),
+                ];
+                for (at, defined) in spelled.into_iter().flatten() {
+                    let name = match read_name(strtab.unwrap_or(&[]), at) {
                         Ok(Some(name)) => name,
                         Ok(None) => continue,
                         Err(()) => {
@@ -643,21 +770,25 @@ fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                             continue;
                         }
                     };
-                    let defined = (n_type & N_TYPE) != N_UNDF;
+                    if kind == N_SECT {
+                        named.add(entry.value, entry.kind & N_EXT == 0);
+                    }
                     symbols.push(BinarySymbol {
                         name,
                         module: None,
-                        section: if defined {
-                            "mach-o".to_owned()
-                        } else {
-                            "*UND*".to_owned()
-                        },
+                        section: if defined { "mach-o" } else { "*UND*" }.to_owned(),
                         defined,
                     });
                 }
             }
         }
         off = off.checked_add(cmdsize)?;
+    }
+    // Executables, dynamic libraries, bundles and kernel extensions.
+    if matches!(filetype, 2 | 6 | 8 | 11) {
+        let starts = starts.zip(text);
+        let starts = starts.and_then(|(list, text)| functions::macho_starts(bytes, list, text));
+        named.report("Mach-O file", starts.as_deref(), gaps);
     }
 
     let label = match arch {
@@ -715,8 +846,51 @@ impl<'a> Pe<'a> {
         read_name(self.bytes, self.offset(rva)?).ok().flatten()
     }
 
-    fn read_exports(&mut self, rva: u32, gaps: &mut Gaps) -> Option<()> {
-        let table = self.offset(rva)?;
+    /// A DLL can pass an exported name on to a function of another DLL. The
+    /// address of such an export lies inside the export table and holds text
+    /// such as `NTDLL.RtlZeroMemory` or `OTHER.#12`.
+    fn read_forwards(
+        &mut self,
+        table: usize,
+        (rva, size): (u32, u32),
+        gaps: &mut Gaps,
+    ) -> Option<()> {
+        let count = usize::try_from(self.u32_at(table, 20)?).ok()?;
+        if count == 0 {
+            return Some(());
+        }
+        let start = self.offset(self.u32_at(table, 28)?)?;
+        let end = start.checked_add(count.checked_mul(4)?)?;
+        let functions: &'a [u8] = self.bytes.get(start..end)?;
+        for (idx, entry) in functions.chunks_exact(4).enumerate() {
+            let address = read_u32(entry, 0, true)?;
+            if address.checked_sub(rva).is_none_or(|inside| inside >= size) {
+                continue;
+            }
+            let target = self.name(address);
+            let Some((dll, name)) = target.as_deref().and_then(|to| to.rsplit_once('.')) else {
+                gaps.skipped(format!(
+                    "PE export {idx} of {count} is passed on to a function with no readable name"
+                ));
+                continue;
+            };
+            if name.starts_with('#') {
+                self.by_ordinal = self.by_ordinal.saturating_add(1);
+                continue;
+            }
+            self.symbols.push(BinarySymbol {
+                name: name.to_owned(),
+                module: Some(dll.to_owned()),
+                section: "*UND*".to_owned(),
+                defined: false,
+            });
+        }
+        Some(())
+    }
+
+    fn read_exports(&mut self, directory: (u32, u32), gaps: &mut Gaps) -> Option<()> {
+        let table = self.offset(directory.0)?;
+        self.read_forwards(table, directory, gaps)?;
         let count = usize::try_from(self.u32_at(table, 24)?).ok()?;
         if count == 0 {
             return Some(());
@@ -820,44 +994,146 @@ impl<'a> Pe<'a> {
             });
         }
     }
+}
 
-    /// The optional COFF symbol table, which MinGW linkers write.
-    fn read_coff(&mut self, table: usize, count: usize, gaps: &mut Gaps) -> Option<()> {
-        let strings = table.checked_add(count.checked_mul(18)?)?;
-        let mut idx = 0_usize;
-        while idx < count {
-            let at = table.checked_add(idx.checked_mul(18)?)?;
-            let rec = self.bytes.get(at..at.checked_add(18)?)?;
-            let aux = usize::from(*rec.get(17)?);
+/// The COFF symbol table of an object file, or the one that MinGW linkers
+/// write into a program. `big` objects have 32-bit section numbers.
+fn read_coff(
+    bytes: &[u8],
+    (table, count, big): (usize, usize, bool),
+    symbols: &mut Vec<BinarySymbol>,
+    gaps: &mut Gaps,
+) -> Option<()> {
+    const STATIC: u8 = 3;
+    const SECTION: u8 = 104;
+    const WEAK: u8 = 105;
+    let len = if big { 20_usize } else { 18 };
+    let strings = table.checked_add(count.checked_mul(len)?)?;
+    let mut idx = 0_usize;
+    while idx < count {
+        let at = table.checked_add(idx.checked_mul(len)?)?;
+        let rec = bytes.get(at..at.checked_add(len)?)?;
+        let value = read_u32(rec, 8, true)?;
+        // Absolute (-1) and debug (-2) entries name no code.
+        let (section, rest) = if big {
+            let section = read_u32(rec, 12, true)?;
+            (Some(section).filter(|n| *n < 0xffff_fffe), rec.get(16..)?)
+        } else {
             let section = read_u16(rec, 12, true)?;
-            let name = if read_u32(rec, 0, true)? == 0 {
-                usize::try_from(read_u32(rec, 4, true)?)
-                    .ok()
-                    .and_then(|at| read_name(self.bytes, strings.checked_add(at)?).ok())
-            } else {
-                Some(read_cstr(rec.get(..8)?, 0))
-            };
-            // Absolute (0xffff) and debug (0xfffe) entries name no code, and
-            // names that start with a dot are sections.
-            if name.is_none() {
-                gaps.skipped(format!("COFF symbol {idx} of {count} has no readable name"));
-            }
-            if section < 0xfffe
-                && let Some(name) = name.flatten()
-                && !name.starts_with('.')
-            {
-                let defined = section > 0;
-                self.symbols.push(BinarySymbol {
-                    name,
-                    module: None,
-                    section: if defined { "coff" } else { "*UND*" }.to_owned(),
-                    defined,
-                });
-            }
-            idx = idx.checked_add(1)?.checked_add(aux)?;
+            let section = Some(section).filter(|n| *n < 0xfffe);
+            (section.map(u32::from), rec.get(14..)?)
+        };
+        let (no_type, class, aux) = (rest.starts_with(&[0, 0]), *rest.get(2)?, *rest.get(3)?);
+        let name = if read_u32(rec, 0, true)? == 0 {
+            usize::try_from(read_u32(rec, 4, true)?)
+                .ok()
+                .and_then(|at| read_name(bytes, strings.checked_add(at)?).ok())
+        } else {
+            Some(read_cstr(rec.get(..8)?, 0))
+        };
+        if name.is_none() {
+            gaps.skipped(format!("COFF symbol {idx} of {count} has no readable name"));
         }
-        Some(())
+        // A static entry such as `.text`, with more about it in the next
+        // entry, or `.idata$4` is a section.
+        let is_section = |name: &str| {
+            let kind = class == SECTION || (class == STATIC && (aux > 0 || name.contains('$')));
+            kind && no_type && name.starts_with('.')
+        };
+        if let Some(section) = section
+            && let Some(name) = name.flatten()
+            && !is_section(&name)
+        {
+            // One with no section and a size is a common symbol. A weak one
+            // names its default in the next entry.
+            let defined = section > 0 || value > 0 || (class == WEAK && aux > 0);
+            symbols.push(BinarySymbol {
+                name,
+                module: None,
+                section: if defined { "coff" } else { "*UND*" }.to_owned(),
+                defined,
+            });
+        }
+        idx = idx.checked_add(1)?.checked_add(usize::from(aux))?;
     }
+    Some(())
+}
+
+const fn coff_arch(machine: u16) -> (Option<Arch>, &'static str) {
+    match machine {
+        0x8664 => (Some(Arch::X86_64), "x86-64"),
+        0xaa64 => (Some(Arch::Aarch64), "aarch64"),
+        0x5064 => (Some(Arch::Riscv64), "riscv64"),
+        0x014c => (None, "i386"),
+        0x01c4 => (None, "arm"),
+        _ => (None, "unknown"),
+    }
+}
+
+/// Windows puts one more underscore before a C name on 32-bit x86 only.
+const fn coff_names(machine: u16) -> Format {
+    if machine == 0x014c {
+        Format::MachO
+    } else {
+        Format::Elf
+    }
+}
+
+/// An object file for Windows or UEFI.
+fn parse_coff(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
+    let header = coff_header(bytes)?;
+    let (arch, label) = coff_arch(header.machine);
+    let mut symbols = Vec::new();
+    let table = (header.table, header.count, header.big);
+    if header.count > 0 && read_coff(bytes, table, &mut symbols, gaps).is_none() {
+        gaps.skipped(format!(
+            "COFF symbol table of {} entries runs past the end of the file",
+            header.count
+        ));
+    }
+    Some(BinarySymbols {
+        kind: BinaryKind::Pe,
+        input_kind: InputKind::RelocatableObject,
+        format_label: format!("coff-{label}"),
+        arch,
+        name_format: coff_names(header.machine),
+        elf_has_symtab: false,
+        elf_has_dynsym: false,
+        symbols,
+    })
+}
+
+/// Where the name in a member of a Windows import library was found. It has
+/// the marks of the object files that call it, such as `_memcmp`.
+pub(crate) const IMPORT_MEMBER: &str = "import library";
+
+/// The short member with which a Windows import library names one function of
+/// a DLL.
+fn import_member(bytes: &[u8]) -> Option<BinarySymbols> {
+    let header = bytes.get(..20)?;
+    if !header.starts_with(&[0, 0, 0xff, 0xff, 0, 0]) {
+        return None;
+    }
+    let machine = read_u16(header, 6, true)?;
+    let mut names = bytes.get(20..)?.split(|b| *b == 0);
+    let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let (name, dll) = (text(names.next()?), text(names.next()?));
+    let (arch, label) = coff_arch(machine);
+    Some(BinarySymbols {
+        kind: BinaryKind::Pe,
+        input_kind: InputKind::RelocatableObject,
+        format_label: format!("coff-import-{label}"),
+        arch,
+        name_format: coff_names(machine),
+        elf_has_symtab: false,
+        elf_has_dynsym: false,
+        symbols: vec![BinarySymbol {
+            name,
+            module: Some(dll),
+            section: IMPORT_MEMBER.to_owned(),
+            defined: false,
+        }],
+    })
 }
 
 fn pe_sections(bytes: &[u8], table: usize, count: usize) -> Option<Vec<PeSection>> {
@@ -874,9 +1150,9 @@ fn pe_sections(bytes: &[u8], table: usize, count: usize) -> Option<Vec<PeSection
         .collect()
 }
 
-/// Whether the optional header is PE32+, and the address of each data
-/// directory in it.
-fn pe_directories(header: &[u8]) -> Option<(bool, Vec<u32>)> {
+/// Whether the optional header is PE32+, and the address and size of each
+/// data directory in it.
+fn pe_directories(header: &[u8]) -> Option<(bool, Vec<(u32, u32)>)> {
     let (wide, start) = match read_u16(header, 0, true)? {
         0x20b => (true, 112_usize),
         0x10b => (false, 96),
@@ -884,7 +1160,8 @@ fn pe_directories(header: &[u8]) -> Option<(bool, Vec<u32>)> {
     };
     let count = usize::try_from(read_u32(header, start.checked_sub(4)?, true)?).ok()?;
     let entries = header.get(start..)?.chunks_exact(8).take(count);
-    Some((wide, entries.filter_map(|e| read_u32(e, 0, true)).collect()))
+    let entry = |e: &[u8]| Some((read_u32(e, 0, true)?, read_u32(e, 4, true)?));
+    Some((wide, entries.filter_map(entry).collect()))
 }
 
 fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
@@ -900,18 +1177,13 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     let opt_size = usize::from(read_u16(bytes, coff.checked_add(16)?, true)?);
     let characteristics = read_u16(bytes, coff.checked_add(18)?, true)?;
 
-    let arch = match machine {
-        0x8664 => Some(Arch::X86_64),
-        0xaa64 => Some(Arch::Aarch64),
-        0x5064 => Some(Arch::Riscv64),
-        _ => None,
-    };
+    let (arch, mach_label) = coff_arch(machine);
     let opt_off = coff.checked_add(20)?;
     let sec_off = opt_off.checked_add(opt_size)?;
 
     let sections = pe_sections(bytes, sec_off, num_sections)?;
     let (wide, directories) = pe_directories(bytes.get(opt_off..sec_off)?)?;
-    let directory = |idx: usize| directories.get(idx).copied().filter(|rva| *rva != 0);
+    let directory = |idx: usize| directories.get(idx).copied().filter(|(rva, _)| *rva != 0);
 
     let mut pe = Pe {
         bytes,
@@ -920,13 +1192,13 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         symbols: Vec::new(),
         by_ordinal: 0,
     };
-    if let Some(rva) = directory(0)
-        && pe.read_exports(rva, gaps).is_none()
+    if let Some(exports) = directory(0)
+        && pe.read_exports(exports, gaps).is_none()
     {
         gaps.skipped("PE export table lies outside the file".to_owned());
     }
     for (idx, delayed) in [(1, false), (13, true)] {
-        if let Some(rva) = directory(idx)
+        if let Some((rva, _)) = directory(idx)
             && pe.read_imports(rva, delayed, gaps).is_none()
         {
             let table = if delayed {
@@ -942,7 +1214,7 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
             "PE has no COFF symbol table; symbol closure audited exports and imports only and does not cover internal functions"
                 .to_owned(),
         );
-    } else if pe.read_coff(sym_ptr, num_syms, gaps).is_none() {
+    } else if read_coff(bytes, (sym_ptr, num_syms, false), &mut pe.symbols, gaps).is_none() {
         gaps.skipped(format!(
             "COFF symbol table of {num_syms} entries runs past the end of the file"
         ));
@@ -955,13 +1227,6 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     }
 
     let is_dll = (characteristics & 0x2000) != 0;
-    let mach_label = match machine {
-        0x8664 => "x86-64",
-        0xaa64 => "aarch64",
-        0x5064 => "riscv64",
-        0x014c => "i386",
-        _ => "unknown",
-    };
     Some(BinarySymbols {
         kind: BinaryKind::Pe,
         input_kind: if is_dll {
@@ -971,7 +1236,7 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         },
         format_label: format!("pe-{mach_label}"),
         arch,
-        name_format: Format::Elf,
+        name_format: coff_names(machine),
         elf_has_symtab: false,
         elf_has_dynsym: false,
         symbols: pe.symbols,

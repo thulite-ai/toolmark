@@ -550,24 +550,31 @@ pub fn display(raw: &str, format: Format) -> String {
 
 /// The symbol a branch or call operand refers to, without the decorations a
 /// toolchain adds: a version or table suffix (`memset@plt`,
-/// `memset@GLIBC_2.2.5`, `memset$got`) and a section prefix (`.text.name`).
+/// `memset@GLIBC_2.2.5`, `memset$got`), a section prefix (`.text.name`) and the
+/// marks of 32-bit Windows calls (`@name@8`). A C++ name of the Microsoft
+/// compiler (`?wipe@Key@@QEAAXXZ`) stays whole, and no name becomes empty.
 #[must_use]
 pub fn plain_target(raw: &str) -> &str {
-    let mut name = raw.trim();
-    if let Some((before, _)) = name.split_once('@') {
-        name = before;
+    let name = raw.trim();
+    if name.starts_with('?') {
+        return name;
     }
-    name = name.strip_suffix("$got").unwrap_or(name);
-    if let Some(rest) = name.strip_prefix(".text.") {
-        name = rest;
-        for kind in ["unlikely.", "hot.", "startup.", "exit."] {
-            if let Some(inner) = name.strip_prefix(kind) {
-                name = inner;
-                break;
-            }
-        }
-    }
-    name
+    let some = |name: &&str| !name.is_empty();
+    let name = name
+        .strip_prefix('@')
+        .filter(|rest| !rest.starts_with('@'))
+        .filter(some)
+        .unwrap_or(name);
+    let name = name.split('@').next().filter(some).unwrap_or(name);
+    let name = name.strip_suffix("$got").filter(some).unwrap_or(name);
+    let Some(rest) = name.strip_prefix(".text.").filter(some) else {
+        return name;
+    };
+    ["unlikely.", "hot.", "startup.", "exit."]
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind))
+        .filter(some)
+        .unwrap_or(rest)
 }
 
 #[cfg(test)]
@@ -693,6 +700,12 @@ mod tests {
         assert_eq!(plain_target("memset@GLIBC_2.2.5"), "memset");
         assert_eq!(plain_target("memset$got"), "memset");
         assert_eq!(plain_target("__udivti3@PLT"), "__udivti3");
+        assert_eq!(plain_target("@compare@8"), "compare");
+        assert_eq!(plain_target("?go@Key@@YAXXZ"), "?go@Key@@YAXXZ");
+        for odd in ["@", "@@x", "$got", ".text.", "$evil"] {
+            assert_eq!(plain_target(odd), odd);
+        }
+        assert_eq!(plain_target("@evil"), "evil");
         assert_eq!(plain_target(".text.unlikely._RNvCs1_1a1f"), "_RNvCs1_1a1f");
         assert_eq!(plain_target(".text._RNvCs1_1a1f"), "_RNvCs1_1a1f");
     }

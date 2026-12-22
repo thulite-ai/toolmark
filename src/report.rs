@@ -126,15 +126,35 @@ pub struct Report {
 }
 
 impl Report {
-    /// Architecture label for display and JSON (`"wasm"` for WebAssembly
-    /// modules, otherwise [`Arch::name`]).
+    /// Architecture label for display and JSON: [`Arch::name`], `"wasm"` for
+    /// WebAssembly modules, and another short name when the run read symbol
+    /// tables for an architecture that no instruction rule covers.
     #[must_use]
-    pub const fn arch_name(&self) -> &'static str {
-        if matches!(self.input_kind, InputKind::WasmModule) {
-            "wasm"
-        } else {
-            self.arch.name()
+    pub fn arch_name(&self) -> &'static str {
+        const OTHERS: [(&str, &str); 7] = [
+            ("i386", "i386"),
+            ("i586", "i386"),
+            ("i686", "i386"),
+            ("arm", "arm"),
+            ("thumb", "arm"),
+            ("riscv32", "riscv32"),
+            ("powerpc", "powerpc"),
+        ];
+        if self.input_kind == InputKind::WasmModule {
+            return "wasm";
         }
+        if !self.names_only() || Arch::from_triple(&self.target).is_some() {
+            return self.arch.name();
+        }
+        OTHERS
+            .iter()
+            .find(|(part, _)| self.target.contains(part))
+            .map_or("unknown", |(_, name)| name)
+    }
+
+    /// Whether the run read names from symbol tables and no instructions.
+    const fn names_only(&self) -> bool {
+        matches!(self.mode, Mode::Linked) && self.disassembler.is_none() && self.symbols.is_empty()
     }
 
     /// How the run ended. A broken rule is reported as such even when
@@ -156,6 +176,18 @@ impl Report {
     #[must_use]
     pub const fn claim(&self) -> &'static str {
         match self.input_kind {
+            InputKind::Executable if self.names_only() => {
+                "linked: this run read the symbol tables of the final linked artifact, after link-time optimization. It covers the names that still exist there and says nothing about the code behind them."
+            }
+            InputKind::SharedLibrary if self.names_only() => {
+                "linked: this run read the symbol tables of a linked shared library, after link-time optimization. It covers the names that still exist there and says nothing about the code behind them."
+            }
+            InputKind::StaticArchive if self.names_only() => {
+                "static-archive: this run read the symbol tables of members in a static archive before final linking. It says nothing about the code behind the names, or about what final linking does afterwards."
+            }
+            InputKind::RelocatableObject if self.names_only() => {
+                "relocatable-object: this run read the symbol table of a relocatable object file before final linking. It says nothing about the code behind the names, or about what final linking does afterwards."
+            }
             InputKind::Assembly => {
                 "pre-LTO: this run read compiler-emitted assembly of single crates. It says nothing about what link-time optimization and inlining into callers do afterwards."
             }

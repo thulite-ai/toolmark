@@ -11,8 +11,8 @@ verification coverage.
 | `assembly` | `toolmark asm` | Rules held on single-crate pre-LTO assembly (`.s`). | What LTO, linker relaxation, or inlining into callers do afterwards. |
 | `executable` | `toolmark linked` on ELF `ET_EXEC`/PIE or Mach-O `MH_EXECUTE` | Rules held on the symbols present in the final linked executable. | Functions inlined away or stripped (reported under `not checked`). |
 | `shared_library` | `toolmark linked` on ELF non-PIE `ET_DYN` or Mach-O `MH_DYLIB`/`MH_BUNDLE` | Rules held on the symbols present in the linked shared library. | Callers in executables that link against it, or inlined functions. |
-| `static_archive` | `toolmark linked` on `!<arch>` / `!<thin>` `.a` / `.rlib` | Rules held on archive members before final linking. | Final post-LTO executable coverage. |
-| `relocatable_object` | `toolmark linked` on ELF `ET_REL` or Mach-O `MH_OBJECT` `.o` | Rules held on the object file before final linking. | Final post-LTO executable coverage. |
+| `static_archive` | `toolmark linked` on `!<arch>` / `!<thin>` `.a` / `.rlib`, or with symbol-closure rules on a Windows `.lib` | Rules held on archive members before final linking. | Final post-LTO executable coverage. |
+| `relocatable_object` | `toolmark linked` on ELF `ET_REL` or Mach-O `MH_OBJECT` `.o`, or with symbol-closure rules on a COFF `.obj` | Rules held on the object file before final linking. | Final post-LTO executable coverage. |
 | `wasm_module` | `toolmark linked` on `.wasm` with symbol-closure rules | `forbid_symbols` / `require_symbols` held across imports, exports, `name` sections, and the symbols of object files. | WebAssembly bytecode disassembly. |
 | `replayed_listing` | `toolmark linked` via a replay disassembler wrapper | Rules held on captured disassembler listings. | Verification of a live binary on disk. |
 
@@ -31,7 +31,7 @@ exit `2`.
 | --- | --- | --- |
 | `forbid_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any defined or undefined/imported symbol in the artifact matches any pattern (exact match or `*` glob; matches raw and demangled Rust spellings). Also available via repeatable `--forbid-symbol <pattern>`. |
 | `require_symbols` | string array | Fail with `RULE FAILURE` (exit `1`) if any pattern matches zero symbols in the artifact's audited symbol table. Also available via repeatable `--require-symbol <pattern>`. |
-| `allow_stripped` | bool | A stripped ELF file, a stripped WebAssembly module and a PE file without a COFF symbol table do not name their internal functions, so `forbid_symbols` exits `2` on them. `true` accepts such a file and checks its imports and exports only. Mach-O files do not record that they were stripped, so check them before stripping. Also available as `--allow-stripped`. |
+| `allow_stripped` | bool | A stripped file does not name its internal functions, so `forbid_symbols` exits `2` on it: an ELF or Mach-O file that lost the names of its local functions, a stripped WebAssembly module, or a PE file without a COFF symbol table. `true` accepts such a file and checks its imports and exports only. When only some functions have no name, as with hand-written assembly, the check goes on and `non_claims` says how many. Also available as `--allow-stripped`. |
 
 ### Per-symbol keys (`[[symbol]]`)
 
@@ -73,9 +73,11 @@ exit `2`.
   `.file` and `.loc` directives (DWARF 4 & 5) when present to attach
   `source_file` and `source_line` to rule failures.
 - **`toolmark linked [--policy <file>] [--target <triple>] [--objdump <path>] [--forbid-symbol <pat>]... [--require-symbol <pat>]... [--explain-wipe] [--source-lines] <artifact>`**
-  Disassembles ELF64 or 64-bit Mach-O binaries with `llvm-objdump`, or audits
-  ELF, Mach-O, PE, static archive, and WebAssembly symbol tables directly for
-  symbol-closure rules (`forbid_symbols` / `require_symbols`). Passing
+  Disassembles ELF64 or 64-bit Mach-O binaries with `llvm-objdump`, or reads
+  the symbol tables of ELF, Mach-O, PE, COFF object, static archive, Windows
+  import library and WebAssembly files directly for symbol-closure rules
+  (`forbid_symbols` / `require_symbols`). Those runs take the target from the
+  file, and a `--target` that disagrees with it exits `2`. Passing
   `--source-lines` invokes `llvm-objdump -d -r -z --line-numbers` to attach
   debug source `file:line` locations without relaxing strict byte-coverage
   contiguity checks, and emits a diagnostic warning if no DWARF line info is
@@ -204,4 +206,4 @@ checking, versioned hardware timing allowlists, and byte-interval wipe tracking.
 - **`examples/subtle-demo/`**: fat-LTO `subtle` 2.6.1 consumer (`tests/subtle_demo.rs`).
 - **CI**: pinned `actions/checkout`, running on Linux x86-64 (`ubuntu-24.04`,
   Rust 1.96.0 and 1.100.1) and Linux ARM64 (`ubuntu-24.04-arm`, Rust 1.100.1).
-  Windows PE/COFF is not supported.
+  Windows PE and COFF files are read for symbol-closure rules only.

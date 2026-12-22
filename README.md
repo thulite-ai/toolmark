@@ -130,7 +130,7 @@ toolmark asm --target x86_64-unknown-linux-gnu --explain-wipe target/mycrate.s
 cargo build --release
 toolmark linked --explain-wipe --source-lines --format sarif --evidence evidence.json target/release/myapp
 
-# Standalone binary symbol-closure audit (ELF, Mach-O, PE, or WebAssembly; no policy file needed):
+# Standalone binary symbol-closure audit (ELF, Mach-O, PE/COFF, or WebAssembly; no policy file needed):
 toolmark linked --forbid-symbol '*aes*' --forbid-symbol memcmp --require-symbol main target/release/myapp
 
 # Diff two JSON reports across a compiler or LLVM upgrade (unchanged deltas suppressed; --all to list all):

@@ -18,6 +18,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::demangle::plain_target;
 use crate::model::{Arch, Format};
 use crate::report::count;
 
@@ -178,7 +179,7 @@ pub fn parse_dynamic_relocs(text: &str) -> BTreeMap<u64, String> {
         if !fills_slot || symbol.starts_with('*') {
             continue;
         }
-        let name = symbol.split('@').next().unwrap_or(symbol);
+        let name = plain_target(symbol);
         // An addend means the slot does not hold the symbol's own address.
         if name.contains("+0x") || name.contains("-0x") {
             continue;

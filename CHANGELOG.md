@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `forbid_symbols` and `require_symbols` read COFF object files (also the `/bigobj` kind), Windows import libraries, Rust libraries for Windows and UEFI, and universal Mach-O files with 64-bit offsets. Every `riscv64` target name is accepted.
+
 ### Fixed
 
 - A report that cannot be written to standard output is now an inspection error with exit code 2, and `--evidence` says `unknown`. On a full disk the command used to stop with a panic message and status 101. A reader that leaves early, such as `head`, does not change the exit code.
@@ -17,13 +21,18 @@
 - `forbid_symbols` no longer passes on an object from a link-time-optimized build that holds compiler bytecode in place of code. The error says to check the linked file.
 - Archives with more than 4,096 members and ELF files with more than 65,279 sections are read to their end. Before, the rest was left out without a word.
 - The symbol reader finds PE delay-load imports and the functions that a WebAssembly object file defines.
-- `forbid_symbols` no longer passes on a file that does not name its internal functions: a stripped ELF file or WebAssembly module, or a PE file without its own symbol table. It exits 2. With `allow_stripped = true` or `--allow-stripped` it checks imports and exports only, as before.
+- `forbid_symbols` no longer passes on a file that does not name its internal functions: a stripped ELF or Mach-O file, a stripped WebAssembly module, or a PE file without its own symbol table. It exits 2. With `allow_stripped = true` or `--allow-stripped` it checks imports and exports only, as before. When a file leaves out only some names, as with hand-written assembly, the report says how many.
+- `forbid_symbols` no longer passes over a function whose name starts with `$` or `@`, such as `$evil`. Of several names that differ only after an `@`, as in C++ code for Windows, it compared the first one only, and now compares them all.
+- `forbid_symbols` and `require_symbols` find `memcmp` in 32-bit Windows files, which spell it `_memcmp`. Exports that a DLL passes on to another DLL, Mach-O common symbols and Mach-O aliases are read too.
+- A damaged universal Mach-O file no longer keeps the command busy for ever. One of 92 bytes was enough.
+- A report on names alone says that it read symbol tables and gives the target of the file. It used to speak of a disassembly and name the computer it ran on. A `--target` that disagrees with the file is an inspection error.
 - `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
 - `compare` refuses a report in which a JSON object has the same name twice.
 
 ### Changed
 
 - Byte wipe floors join paths in linear time. A listing with 4,096 separate wiped spans and 1,000 branches took 15.5 s and now takes 0.42 s (median of five runs).
+- Symbol rules prepare each name once. Checking 40 patterns on a library with 134,138 symbols took 3.7 s and now takes 0.7 s.
 - The HTML report draws its control-flow graph at a readable size on phones, shows signs such as `->` and `!=` as typed, and prints graphs and tables in full. Its header and panels are solid, so nothing behind them is blurred.
 - Messages count in plain words, such as `1 violation` and `4 bytes`. The JSON fields are unchanged.
 

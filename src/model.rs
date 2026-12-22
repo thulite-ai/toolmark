@@ -36,7 +36,7 @@ impl Arch {
         match arch {
             "x86_64" | "x86_64h" => Some(Self::X86_64),
             "aarch64" | "arm64" | "arm64e" => Some(Self::Aarch64),
-            "riscv64" | "riscv64gc" | "riscv64imac" => Some(Self::Riscv64),
+            _ if arch.starts_with("riscv64") => Some(Self::Riscv64),
             _ => None,
         }
     }
@@ -143,7 +143,7 @@ pub enum InputKind {
     SharedLibrary,
     /// A static archive (`!<arch>\n` or `!<thin>\n`).
     StaticArchive,
-    /// A relocatable object file (ELF `ET_REL`, Mach-O `MH_OBJECT`).
+    /// A relocatable object file (ELF `ET_REL`, Mach-O `MH_OBJECT`, COFF).
     RelocatableObject,
     /// Compiler-emitted assembly (`.s`).
     Assembly,
@@ -169,7 +169,7 @@ impl InputKind {
     }
 
     /// Classifies an artifact given to `linked` mode by inspecting its binary
-    /// header bytes directly (ELF, Mach-O, PE, WebAssembly, or `ar` archive).
+    /// header bytes directly (ELF, Mach-O, PE, COFF, WebAssembly, or `ar` archive).
     /// Non-binary inputs (such as captured symbol tables passed to a replay
     /// script) classify as [`Self::ReplayedListing`].
     #[must_use]
@@ -188,6 +188,9 @@ impl InputKind {
         }
         if let Some(kind) = classify_pe(bytes) {
             return kind;
+        }
+        if coff_header(bytes).is_some() {
+            return Self::RelocatableObject;
         }
         Self::ReplayedListing
     }
@@ -289,6 +292,43 @@ fn classify_pe(bytes: &[u8]) -> Option<InputKind> {
     }
 }
 
+/// Where the header of a COFF object file says its symbols are.
+pub(crate) struct CoffHeader {
+    pub(crate) machine: u16,
+    pub(crate) table: usize,
+    pub(crate) count: usize,
+    /// The longer header, for more sections than 16 bits can count.
+    pub(crate) big: bool,
+}
+
+/// The header of an object file for Windows or UEFI.
+pub(crate) fn coff_header(bytes: &[u8]) -> Option<CoffHeader> {
+    const BIG_OBJECT: [u8; 16] = [
+        0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc,
+        0xb8,
+    ];
+    let half = |at| read_u16(bytes, at, true);
+    let word = |at| usize::try_from(read_u32(bytes, at, true)?).ok();
+    if bytes.starts_with(&[0, 0, 0xff, 0xff]) {
+        let big = half(4)? >= 2 && bytes.get(12..28)? == BIG_OBJECT;
+        return big.then_some(CoffHeader {
+            machine: half(6)?,
+            table: word(48)?,
+            count: word(52)?,
+            big: true,
+        });
+    }
+    // An object file has no optional header, which a program does.
+    let machine = half(0)?;
+    let object = matches!(machine, 0x014c | 0x01c4 | 0x5064 | 0x8664 | 0xaa64) && half(16)? == 0;
+    object.then_some(CoffHeader {
+        machine,
+        table: word(8)?,
+        count: word(12)?,
+        big: false,
+    })
+}
+
 fn elf64_is_pie(bytes: &[u8], le: bool) -> bool {
     const PT_DYNAMIC: u32 = 2;
     const PT_INTERP: u32 = 3;
@@ -353,19 +393,16 @@ fn elf64_is_pie(bytes: &[u8], le: bool) -> bool {
 }
 
 fn classify_macho(bytes: &[u8]) -> Option<InputKind> {
-    let magic = bytes.get(0..4)?;
-    let le = match magic {
+    // A universal file is what its first slice is.
+    let first_slice = match bytes.get(0..4)? {
+        [0xca, 0xfe, 0xba, 0xbe] => u64::from(read_u32(bytes, 16, false)?),
+        [0xca, 0xfe, 0xba, 0xbf] => read_u64(bytes, 16, false)?,
+        _ => 0,
+    };
+    let bytes = bytes.get(usize::try_from(first_slice).ok()?..)?;
+    let le = match bytes.get(0..4)? {
         [0xcf, 0xfa, 0xed, 0xfe] => true,
         [0xfe, 0xed, 0xfa, 0xcf] => false,
-        // Universal (fat) Mach-O: inspect the first architecture slice.
-        [0xca, 0xfe, 0xba, 0xbe] => {
-            let nfat = read_u32(bytes, 4, false)?;
-            if nfat == 0 {
-                return None;
-            }
-            let slice_off = usize::try_from(read_u32(bytes, 16, false)?).ok()?;
-            return classify_macho(bytes.get(slice_off..)?);
-        }
         _ => return None,
     };
     let filetype = read_u32(bytes, 12, le)?;
