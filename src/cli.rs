@@ -155,6 +155,18 @@ struct Options {
     inputs: Vec<String>,
 }
 
+/// The options that take no value.
+const SWITCHES: [&str; 8] = [
+    "--",
+    "--all",
+    "--allow-stripped",
+    "--explain-wipe",
+    "--help",
+    "--json",
+    "--source-lines",
+    "--version",
+];
+
 enum Parsed {
     Run(Box<Options>),
     Print(String),
@@ -207,6 +219,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
             _ => (arg.as_str(), None),
         };
+        if inline.is_some() && SWITCHES.contains(&flag) {
+            return Err(format!("`{flag}` takes no value"));
+        }
         let mut value = |name: &str| -> Result<String, String> {
             inline
                 .clone()

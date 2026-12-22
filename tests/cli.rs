@@ -85,6 +85,26 @@ fn a_refused_command_line_retires_an_older_receipt() {
     }
 }
 
+#[test]
+fn a_switch_with_a_value_is_refused() {
+    let dir = scratch("cli-switch");
+    let policy = write(&dir, "toolmark.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    for switch in [
+        "--explain-wipe",
+        "--json",
+        "--allow-stripped",
+        "--all",
+        "--help",
+        "--",
+    ] {
+        let set = format!("{switch}=false");
+        gate(&["asm", "--policy", &policy, "--target", X86, &set, &clean])
+            .expect_exit(2)
+            .expect_text(&format!("`{switch}` takes no value"));
+    }
+}
+
 /// Writing an output must not cost the user the file that was inspected, or another output.
 #[test]
 fn an_output_never_replaces_an_input_or_another_output() {
