@@ -246,9 +246,20 @@ fn walk(
             };
             let site = (cur_shown.as_str(), insn);
             let exact = code.callees.get(&insn_idx);
+            // A part can call the next part, and a call can use another name of
+            // it than the one that says where it is from.
             let own = || {
-                let function = candidates.get(cur_idx);
-                target.is_some_and(|target| function.is_some_and(|f| split_off(f, target)))
+                let found = match (exact, target) {
+                    (Some(callee), _) => BTreeSet::from([*callee]),
+                    (None, Some(target)) => callees.named(target),
+                    (None, None) => BTreeSet::new(),
+                };
+                let found = found.iter().filter_map(|idx| candidates.get(*idx));
+                let names = found.flat_map(|callee| &callee.raw).map(String::as_str);
+                let names: Vec<&str> = names.chain(target).collect();
+                let functions = [cur_idx, root.candidate];
+                let mut functions = functions.iter().filter_map(|idx| candidates.get(*idx));
+                functions.any(|function| names.iter().any(|name| split_off(function, name)))
             };
             if !rule.follow_calls && !own() {
                 continue;

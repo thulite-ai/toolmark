@@ -999,6 +999,21 @@ fn a_call_through_a_slot_reaches_the_own_function_of_an_object() {
     assert_eq!(followed(&report), ["f -> g (depth 1): ok"], "{report:?}");
 }
 
+#[test]
+fn a_part_that_calls_the_next_part_is_followed() {
+    let symbols = [
+        (0x10, GLOBAL, 6, "f"),
+        (0x20, LOCAL, 6, "f.part.0"),
+        (0x20, LOCAL, 6, "alias"),
+        (0x30, LOCAL, 3, "f.part.1"),
+    ];
+    let code = "10: callq 0x20 <alias>\n15: retq\n16: .\n\
+                20: callq 0x30 <f.part.1>\n25: retq\n26: .\n30: divl %ecx\n32: retq\n33: .";
+    let report = elf(&symbols, code);
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert_eq!(report.failures[0].symbol, "f.part.1");
+}
+
 /// Two sections of one ELF file, each with its symbols and its code.
 fn two_sections(sections: [(&str, &str, &str); 2]) -> String {
     let mut text = format!("probe:\tfile format {ELF}\n\nSYMBOL TABLE:\n");
