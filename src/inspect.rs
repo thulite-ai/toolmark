@@ -697,6 +697,7 @@ pub fn inspect_asm(
                 .errors
                 .push(format!("{path}: no function was found in the file"));
         }
+        report.errors.extend_from_slice(file.problems());
         read.push(file);
     }
     if !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty() {

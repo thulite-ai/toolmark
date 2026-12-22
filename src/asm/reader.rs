@@ -49,6 +49,8 @@ pub(super) struct Reader {
     block: Option<(&'static str, usize)>,
     /// How many `.if` have no `.endif` yet.
     conditions: usize,
+    /// The section in which the first of them stands.
+    outside: usize,
     /// What makes the lines that follow mean something else.
     dialect: Option<String>,
     foreign: Option<String>,
@@ -77,6 +79,7 @@ pub(super) fn read(arch: Arch, format: Format, path: &str, text: &str) -> AsmFil
         macros: BTreeSet::new(),
         block: None,
         conditions: 0,
+        outside: 0,
         dialect: None,
         foreign: None,
         inline_asm: None,
@@ -102,6 +105,10 @@ fn first_word(code: &str) -> (&str, &str) {
     let end = code.find(char::is_whitespace).unwrap_or(code.len());
     let (word, rest) = code.split_at(end);
     (word, rest.trim())
+}
+
+fn decided(at: &str) -> String {
+    format!("{at}: `.if` decides whether this code is there")
 }
 
 /// The address that a branch, a jump or a call names, as it is written.
@@ -311,6 +318,9 @@ impl Reader {
             },
             ..Open::default()
         });
+        if self.conditions > 0 {
+            self.problem(Some(id), decided(&self.at()));
+        }
         if symbol.is_empty() {
             self.touch(id);
         } else {
@@ -330,9 +340,12 @@ impl Reader {
             return;
         }
         let values = self.file.values.entry(name).or_default();
-        let value = text::name(value);
-        if !values.contains(&value) {
-            values.push(value);
+        // In a condition the name can also stand for nothing.
+        let none = Some(String::new()).filter(|_| self.conditions > 0);
+        for value in none.into_iter().chain([text::name(value)]) {
+            if !values.contains(&value) {
+                values.push(value);
+            }
         }
     }
 
@@ -371,9 +384,12 @@ impl Reader {
                 self.unfollowed(word);
                 self.block = Some((".endr", 1));
             }
-            ".endif" => self.conditions = self.conditions.saturating_sub(1),
-            ".else" | ".elseif" => {}
-            _ if word.starts_with(".if") => self.conditions = self.conditions.saturating_add(1),
+            ".endif" => {
+                self.same_section();
+                self.conditions = self.conditions.saturating_sub(1);
+            }
+            ".else" | ".elseif" => self.same_section(),
+            _ if word.starts_with(".if") => self.condition(),
             ".include" => {
                 self.foreign = Some(format!(
                     "{}: `.include` takes in a file that was not read",
@@ -403,6 +419,30 @@ impl Reader {
                 }
             }
             _ => self.other_directive(word, rest),
+        }
+    }
+
+    /// `.if` starts text that the assembler may leave out. It can hold anything,
+    /// so the functions that are open here are not certain any more.
+    fn condition(&mut self) {
+        if self.conditions == 0 {
+            self.outside = self.sections.here();
+        }
+        self.conditions = self.conditions.saturating_add(1);
+        let open: Vec<usize> = self.open.values().copied().collect();
+        for id in open {
+            self.problem(Some(id), decided(&self.at()));
+        }
+    }
+
+    /// A branch of the outermost `.if` ends here. If it changed the section, no
+    /// one can tell what is code from here on.
+    fn same_section(&mut self) {
+        if self.conditions == 1 && self.sections.here() != self.outside {
+            self.file.problems.push(format!(
+                "{}: `.if` decides which section what follows is in",
+                self.at()
+            ));
         }
     }
 
@@ -575,8 +615,7 @@ impl Reader {
             self.problem(Some(id), text);
         }
         if self.conditions > 0 {
-            let text = format!("{at}: `.if` decides whether this code is there");
-            self.problem(Some(id), text);
+            self.problem(Some(id), decided(&at));
         }
         let (mnemonic, rest) = mnemonic_and_rest(self.arch, code);
         let raw = rest.split_whitespace().collect::<Vec<_>>().join(" ");

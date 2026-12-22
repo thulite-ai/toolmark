@@ -91,6 +91,8 @@ pub(crate) struct AsmFile {
     parts: BTreeMap<String, Vec<usize>>,
     /// The pieces that are functions, in the order of the file.
     functions: Vec<usize>,
+    /// Reasons why the functions of the file cannot be told.
+    pub(super) problems: Vec<String>,
     /// The names that other files can use.
     exported: BTreeSet<String>,
 }
@@ -117,6 +119,7 @@ impl AsmFile {
             named: BTreeMap::new(),
             parts: BTreeMap::new(),
             functions: Vec::new(),
+            problems: Vec::new(),
             exported: BTreeSet::new(),
         }
     }
@@ -299,6 +302,10 @@ impl AsmFile {
             let piece = self.named.get(self.value_of(name)?)?;
             (!self.exported.contains(name)).then_some(*piece)
         })
+    }
+
+    pub(crate) fn problems(&self) -> &[String] {
+        &self.problems
     }
 
     /// Every function, with its names, those that only this file can use, and

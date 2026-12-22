@@ -100,6 +100,27 @@ fn conditions_macros_and_names_that_change_the_code() {
     errs(X86, &function(".if 1\ndivl %ecx\n.endif\nret"), "`.if`");
     // The condition can start before the function.
     errs(X86, &format!(".if 1\n{}.endif\n", function("ret")), "`.if`");
+    // What it leaves out can be a change of the section.
+    for body in [
+        ".if 0\n.data\n.endif\ndivl %ecx\n.text\nret",
+        "ret\n.if 0\n.set g, 1\n.endif",
+    ] {
+        errs(
+            X86,
+            &function(body),
+            "`.if` decides whether this code is there",
+        );
+    }
+    let hidden = function("ret").replace(".text", ".if 0\n.data\n.else\n.text\n.endif");
+    let both = format!(".text\n.type g,@function\ng: ret\n.size g, .-g\n{hidden}");
+    errs(X86, &both, "`.if` decides which section what follows is in");
+    let renamed = format!(".if 0\n.set g, h\n.endif\n{}", function("jmp g"));
+    errs(X86, &renamed, "its name does not stand for one place");
+    // A condition around other things says nothing about the function.
+    passes(
+        X86,
+        &format!(".if 1\n.globl f\n.endif\n{}", function("ret")),
+    );
     let used = format!(
         ".macro quotient\ndivl %ecx\n.endm\n{}",
         function("Quotient\nret")
