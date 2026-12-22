@@ -44,10 +44,10 @@ every returning path and catches every broken wipe:
 
 | Function | What the compiled instructions do | `min_wipe_ops = 4` | `min_wipe_bytes = 32` (`arg0`) |
 | --- | --- | --- | --- |
-| `demo_arg_wipe` | Zeroes all 32 bytes of `*arg0` | PASS | **32/32 B — PASS (exit 0)** |
-| `demo_stack_copy_wipe` | Wipes a 32-byte stack copy; `*arg0` untouched | PASS | **0/32 B — RULE FAILURE (exit 1)** |
-| `demo_overlap_wipe` | Four stores overwrite the same 16 bytes twice | PASS | **16/32 B — RULE FAILURE (exit 1)** |
-| `demo_overwrite_wipe` | Zeroes 32 bytes, then writes 8 non-zero bytes back | PASS | **24/32 B — RULE FAILURE (exit 1)** |
+| `demo_arg_wipe` | Zeroes all 32 bytes of `*arg0` | PASS | **32/32 B: PASS (exit 0)** |
+| `demo_stack_copy_wipe` | Wipes a 32-byte stack copy; `*arg0` untouched | PASS | **0/32 B: RULE FAILURE (exit 1)** |
+| `demo_overlap_wipe` | Four stores overwrite the same 16 bytes twice | PASS | **16/32 B: RULE FAILURE (exit 1)** |
+| `demo_overwrite_wipe` | Zeroes 32 bytes, then writes 8 non-zero bytes back | PASS | **24/32 B: RULE FAILURE (exit 1)** |
 
 Pass `--explain-wipe` to print the byte-coverage map, lost intervals, weakest
 exit, and last clobbering instruction (`█` = proven zero, `?` = not established):
@@ -68,8 +68,8 @@ exit, and last clobbering instruction (`█` = proven zero, `?` = not establishe
 A table lookup has zero divisions and zero branches, so `forbid_division` and
 `no_branches` both pass. Enabling `fixed_addresses = true` requires every
 memory load and store to resolve to a tracked argument pointer, stack pointer,
-or fixed PC/RIP-relative static address plus a constant offset—failing closed
-on register-indexed lookups and loop-stepped addresses:
+or fixed PC/RIP-relative static address plus a constant offset. Register-indexed
+lookups and loop-stepped addresses fail closed:
 
 ```text
   symbol demo_sbox_lookup
