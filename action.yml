@@ -106,7 +106,7 @@ runs:
         fi
 
         if [ -z "${bin_path}" ]; then
-          cargo build --release --locked --offline --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml" --bin toolmark
+          cargo build --release --locked --offline --manifest-path "${GITHUB_ACTION_PATH}/Cargo.toml" --target-dir "${GITHUB_ACTION_PATH}/target" --bin toolmark
           bin_path="${GITHUB_ACTION_PATH}/target/release/toolmark"
         fi
         echo "bin=${bin_path}" >> "${GITHUB_OUTPUT}"
