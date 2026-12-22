@@ -214,17 +214,26 @@ fn artifact_symbol_closure_audits_wasm_pe_macho_and_asm() {
         .expect_text("RULE FAILURE: msvcrt.dll::memcmp: forbid_symbols:")
         .expect_text("require_symbols: ok:");
 
-    gate(&[
-        "linked",
-        "--forbid-symbol",
-        "__udivti3",
-        "--require-symbol",
-        "ct_*",
-        pe_s,
-    ])
-    .expect_exit(0)
-    .expect_text("forbid_symbols: ok:")
-    .expect_text("require_symbols: ok:");
+    // The DLL names no internal function, so a ban on one cannot hold.
+    let ban = ["linked", "--forbid-symbol", "__udivti3", pe_s];
+    gate(&ban)
+        .expect_exit(2)
+        .expect_text("PE has no COFF symbol table")
+        .expect_text("so forbid_symbols cannot be verified")
+        .expect_no_text("PASS");
+    gate(&[&ban[..], &["--allow-stripped", "--require-symbol", "ct_*"]].concat())
+        .expect_exit(0)
+        .expect_text("warning: PE has no COFF symbol table")
+        .expect_text("forbid_symbols: ok:")
+        .expect_text("require_symbols: ok:");
+    let allowed = write(
+        &dir,
+        "allowed.toml",
+        "version = 1\n[artifact]\nforbid_symbols = ['__udivti3']\nallow_stripped = true\n",
+    );
+    gate(&["linked", "--policy", &allowed, pe_s]).expect_exit(0);
+    gate(&["linked", "--require-symbol", "ct_*", pe_s]).expect_exit(0);
+    gate(&["compare", "--allow-stripped", "a.json", "b.json"]).expect_exit(2);
 
     // 3. Mach-O 64-bit: strips leading underscore so `bcmp` catches `_bcmp` and `main` finds `_main`.
     let macho_path = dir.join("prog.macho");

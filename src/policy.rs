@@ -334,6 +334,9 @@ pub struct Policy {
     pub forbid_symbols: Vec<String>,
     /// Artifact-wide required symbol patterns (exact match or `*` glob).
     pub require_symbols: Vec<String>,
+    /// Whether `forbid_symbols` may pass on a file that no longer names its
+    /// internal functions. It then covers imports and exports only.
+    pub allow_stripped: bool,
     /// SHA-256 of the file's bytes, in hexadecimal.
     pub sha256: String,
 }
@@ -356,6 +359,21 @@ impl From<toml::ParseError> for PolicyError {
 
 fn bad<T>(line: usize, message: impl fmt::Display) -> Result<T, PolicyError> {
     Err(PolicyError(format!("line {line}: {message}")))
+}
+
+/// Keeps an artifact rule, which stands at the top of the file or in `[artifact]`.
+fn set_once<T>(slot: &mut Option<(T, usize)>, value: T, entry: &Entry) -> Result<(), PolicyError> {
+    if let Some((_, prev)) = slot {
+        return bad(
+            entry.line,
+            format!(
+                "`{}` was already set at line {prev}; set it either at top level or in `[artifact]`",
+                entry.key
+            ),
+        );
+    }
+    *slot = Some((value, entry.line));
+    Ok(())
 }
 
 fn as_str(entry: &Entry) -> Result<&str, PolicyError> {
@@ -479,50 +497,24 @@ impl Policy {
         let doc = toml::parse(text)?;
         let mut version = None;
         let mut symbols = Vec::new();
-        let mut forbid_symbols: Option<(Vec<String>, usize)> = None;
-        let mut require_symbols: Option<(Vec<String>, usize)> = None;
+        let mut forbid_symbols = None;
+        let mut require_symbols = None;
+        let mut allow_stripped = None;
         for table in &doc.tables {
-            if table.name.is_empty() {
+            let top = table.name.is_empty();
+            if top || (table.name == "artifact" && !table.is_array) {
                 for entry in &table.entries {
                     match entry.key.as_str() {
-                        "version" => match entry.value {
+                        "version" if top => match entry.value {
                             Value::Int(number) => version = Some((number, entry.line)),
                             _ => return bad(entry.line, "`version` must be an integer"),
                         },
-                        "forbid_symbols" => {
-                            forbid_symbols = Some((as_names(entry)?, entry.line));
-                        }
+                        "forbid_symbols" => set_once(&mut forbid_symbols, as_names(entry)?, entry)?,
                         "require_symbols" => {
-                            require_symbols = Some((as_names(entry)?, entry.line));
+                            set_once(&mut require_symbols, as_names(entry)?, entry)?;
                         }
-                        other => return bad(entry.line, format!("unknown key `{other}`")),
-                    }
-                }
-            } else if table.name == "artifact" && !table.is_array {
-                for entry in &table.entries {
-                    match entry.key.as_str() {
-                        "forbid_symbols" => {
-                            if let Some((_, prev)) = forbid_symbols {
-                                return bad(
-                                    entry.line,
-                                    format!(
-                                        "`forbid_symbols` was already set at line {prev}; set it either at top level or in `[artifact]`"
-                                    ),
-                                );
-                            }
-                            forbid_symbols = Some((as_names(entry)?, entry.line));
-                        }
-                        "require_symbols" => {
-                            if let Some((_, prev)) = require_symbols {
-                                return bad(
-                                    entry.line,
-                                    format!(
-                                        "`require_symbols` was already set at line {prev}; set it either at top level or in `[artifact]`"
-                                    ),
-                                );
-                            }
-                            require_symbols = Some((as_names(entry)?, entry.line));
-                        }
+                        "allow_stripped" => set_once(&mut allow_stripped, as_bool(entry)?, entry)?,
+                        other if top => return bad(entry.line, format!("unknown key `{other}`")),
                         other => {
                             return bad(
                                 entry.line,
@@ -559,8 +551,8 @@ impl Policy {
             }
             Some(_) => {}
         }
-        let forbid_symbols = forbid_symbols.map_or_else(Vec::new, |(list, _)| list);
-        let require_symbols = require_symbols.map_or_else(Vec::new, |(list, _)| list);
+        let forbid_symbols: Vec<_> = forbid_symbols.map(|(list, _)| list).unwrap_or_default();
+        let require_symbols: Vec<_> = require_symbols.map(|(list, _)| list).unwrap_or_default();
         if symbols.is_empty() && forbid_symbols.is_empty() && require_symbols.is_empty() {
             return Err(PolicyError(
                 "the policy has no `[[symbol]]` entry or artifact symbol rule, so it would check nothing".to_owned(),
@@ -590,6 +582,7 @@ impl Policy {
             symbols,
             forbid_symbols,
             require_symbols,
+            allow_stripped: allow_stripped.is_some_and(|(allow, _)| allow),
             sha256: sha256::hex_digest(bytes),
         })
     }

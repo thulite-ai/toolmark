@@ -13,7 +13,7 @@
 - `forbid_symbols` no longer passes on an object from a link-time-optimized build that holds compiler bytecode in place of code. The error says to check the linked file.
 - Archives with more than 4,096 members and ELF files with more than 65,279 sections are read to their end. Before, the rest was left out without a word.
 - The symbol reader finds PE delay-load imports and the functions that a WebAssembly object file defines.
-- A PE file that imports functions by number, or has no symbol table of its own, is noted in the report, since those functions have no name to match.
+- `forbid_symbols` no longer passes on a file that does not name its internal functions: a stripped ELF file or WebAssembly module, or a PE file without its own symbol table. It exits 2. With `allow_stripped = true` or `--allow-stripped` it checks imports and exports only, as before.
 - `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
 - `compare` refuses a report in which a JSON object has the same name twice.
 

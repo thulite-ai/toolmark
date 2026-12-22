@@ -1016,9 +1016,7 @@ fn inspect_binary_symbols_only(
         parsed.kind.name()
     ));
     if parsed.kind == BinaryKind::Elf && !parsed.elf_has_symtab && parsed.elf_has_dynsym {
-        let note = "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols";
-        report.facts.push(format!("non-claim: {note}"));
-        report.warnings.push(note.to_owned());
+        note_unnamed(policy, &mut report, STRIPPED_ELF);
     }
     if source_lines {
         report.warnings.push(
@@ -1044,6 +1042,21 @@ fn inspect_binary_symbols_only(
         &mut report,
     );
     Ok(finish(report))
+}
+
+const STRIPPED_ELF: &str = "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols";
+
+/// Says which symbols the file no longer names. `forbid_symbols` cannot hold for
+/// those, unless the policy accepts a stripped file.
+fn note_unnamed(policy: &Policy, report: &mut Report, note: &str) {
+    if policy.forbid_symbols.is_empty() || policy.allow_stripped {
+        report.facts.push(format!("non-claim: {note}"));
+        report.warnings.push(note.to_owned());
+    } else {
+        report.errors.push(format!(
+            "{note}, so forbid_symbols cannot be verified. Inspect the file before it is stripped, or set allow_stripped = true (--allow-stripped) to check imports and exports only"
+        ));
+    }
 }
 
 /// A symbol the reader could not read may be the one a closure rule forbids.
@@ -1080,8 +1093,7 @@ pub(crate) fn inspect_artifact(
         let mut report =
             inspect_binary_symbols_only(policy, policy_path, target, input, parsed, source_lines)?;
         for note in &gaps.unnamed {
-            report.facts.push(format!("non-claim: {note}"));
-            report.warnings.push(note.clone());
+            note_unnamed(policy, &mut report, note);
         }
         refuse_unread(&mut report, &gaps);
         return Ok(report);
@@ -1336,9 +1348,7 @@ fn inspect_linked_text_internal(
         }
         if let Some(parsed) = bin_syms {
             if parsed.kind == BinaryKind::Elf && !parsed.elf_has_symtab && parsed.elf_has_dynsym {
-                let note = "ELF .symtab is absent (stripped); symbol closure audited .dynsym dynamic symbols only and does not cover stripped internal symbols";
-                report.facts.push(format!("non-claim: {note}"));
-                report.warnings.push(note.to_owned());
+                note_unnamed(policy, &mut report, STRIPPED_ELF);
             }
             for sym in &parsed.symbols {
                 audited.push(AuditedSymbol {

@@ -242,6 +242,17 @@ fn a_stripped_executable_is_never_a_pass() {
             .expect_exit(2)
             .expect_no_text("PASS");
     }
+    let ban = [
+        "linked",
+        "--forbid-symbol",
+        "no_such_symbol",
+        stripped.to_str().unwrap(),
+    ];
+    gate(&ban)
+        .expect_exit(2)
+        .expect_text("ELF .symtab is absent (stripped)")
+        .expect_no_text("PASS");
+    gate(&[&ban[..], &["--allow-stripped"]].concat()).expect_exit(0);
 }
 
 /// Emits the pre-LTO assembly of one fixture crate and returns the file.

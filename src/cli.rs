@@ -88,6 +88,9 @@ OPTIONS:
     --require-symbol <pattern>
                         Repeatable. Fail with RULE FAILURE (exit 1) if no
                         symbol in the artifact matches <pattern> (exact or `*`)
+    --allow-stripped    With linked: accept a file that no longer names its
+                        internal functions. Forbidden patterns are then
+                        checked against imports and exports only
     --explain-wipe      Print compact ASCII byte-coverage maps under wipe rules
                         (and full wipe dumps in `demo`)
     --source-lines      With linked: invoke llvm-objdump --line-numbers to
@@ -140,6 +143,7 @@ struct Options {
     show_all: bool,
     forbid_symbols: Vec<String>,
     require_symbols: Vec<String>,
+    allow_stripped: bool,
     compiler_provenance: Option<String>,
     inputs: Vec<String>,
 }
@@ -168,6 +172,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
     let mut show_all = false;
     let mut forbid_symbols = Vec::new();
     let mut require_symbols = Vec::new();
+    let mut allow_stripped = false;
     let mut compiler_provenance = None;
     let mut inputs = Vec::new();
     let mut rest = args.iter();
@@ -234,6 +239,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
                 }
                 require_symbols.push(pat);
             }
+            "--allow-stripped" => allow_stripped = true,
             "--json" => json = true,
             "--format" => {
                 let name = value("--format")?;
@@ -273,6 +279,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         (None, true) => OutputFormat::Json,
         (None, false) => OutputFormat::Text,
     };
+    if allow_stripped && command != Command::Inspect(Mode::Linked) {
+        return Err("`--allow-stripped` goes with `linked`".to_owned());
+    }
     match command {
         Command::Inspect(Mode::Asm) => {
             if inputs.is_empty() {
@@ -369,6 +378,7 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         show_all,
         forbid_symbols,
         require_symbols,
+        allow_stripped,
         compiler_provenance,
         inputs,
     })))
@@ -382,6 +392,7 @@ fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Repo
                 symbols: Vec::new(),
                 forbid_symbols: Vec::new(),
                 require_symbols: Vec::new(),
+                allow_stripped: false,
                 sha256: sha256::hex_digest(b""),
             };
             (synthetic, "<cli-flags>".to_owned())
@@ -402,6 +413,7 @@ fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Repo
     policy
         .require_symbols
         .extend(options.require_symbols.iter().cloned());
+    policy.allow_stripped |= options.allow_stripped;
 
     let mut report = match mode {
         Mode::Asm => {
@@ -443,6 +455,9 @@ fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Repo
             "cli --require-symbol: {}",
             options.require_symbols.join(", ")
         ));
+    }
+    if options.allow_stripped {
+        report.facts.push("cli --allow-stripped".to_owned());
     }
     Ok(report)
 }
