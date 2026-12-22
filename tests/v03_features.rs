@@ -546,12 +546,11 @@ fn vein_html_highlights_offending_instructions_cfg_blocks_and_sorts_failures_fir
 
     let html = fs::read_to_string(&html_path).unwrap();
 
-    // Vein OLED black + static sparse starfield + subtle grain + official wordmark + pink i-dot + embedded offline fonts.
+    // Vein OLED black + static sparse starfield + official wordmark + pink i-dot + embedded offline fonts.
     assert!(html.contains("--ink-0: #000000;"));
     assert!(html.contains("data:font/woff2;base64,"));
     assert!(html.contains("font-src data:"));
     assert!(html.contains("<svg class=\"sky\""));
-    assert!(html.contains("<svg class=\"grain\""));
     assert!(html.contains("viewBox=\"0 0 544 142\""));
     assert!(html.contains("cx=\"353.5\" cy=\"15.5\" r=\"15.5\" fill=\"#ff2e88\""));
     assert!(html.contains("TOOLMARK"));

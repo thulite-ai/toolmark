@@ -13,8 +13,8 @@ use crate::rules::{Finding, WipeCoverage, timing};
 
 const WORDMARK_SVG: &str = r##"<svg class="mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 544 142" role="img" aria-label="thulite"><g fill="#f3f3f3" fill-rule="evenodd"><path d="M14 20Q14 17 17 17H39Q42 17 42 20V41H64Q67 41 67 44V63Q67 66 64 66H42V98Q42 113 57 113Q62 113 67 111V137Q60 140 52 140Q14 140 14 102V66H3Q0 66 0 63V44Q0 41 3 41H14Z"/><path d="M82 2H107Q109 2 109 4V53Q122 39 140 39Q175 39 175 81V138H147V85Q147 64 129 64Q109 64 109 85V138H80V4Q80 2 82 2Z"/><path d="M190 41H214Q217 41 217 44V96Q217 117 237 117Q257 117 257 96V44Q257 41 260 41H284V138H258V126Q246 141 228 141Q189 141 189 100V44Q189 41 190 41Z"/><path d="M299 2H324Q326 2 326 4V136Q326 138 324 138H299Q297 138 297 136V4Q297 2 299 2Z"/><path d="M341 41H366Q368 41 368 43V136Q368 138 366 138H341Q339 138 339 136V43Q339 41 341 41Z"/><path d="M393 20Q393 17 396 17H418Q421 17 421 20V41H443Q446 41 446 44V63Q446 66 443 66H421V98Q421 113 436 113Q441 113 446 111V137Q439 140 431 140Q393 140 393 102V66H382Q379 66 379 63V44Q379 41 382 41H393Z"/><path d="M544 98H476Q479 117 499 117Q513 117 522 107L540 123Q525 142 499 142Q450 142 450 91Q450 39 497 39Q544 39 544 90ZM476 79H516Q512 63 497 63Q481 63 476 79Z"/></g><circle cx="353.5" cy="15.5" r="15.5" fill="#ff2e88"/></svg>"##;
 
-/// Quiet sparse monochrome starfield and subtle grain layer matching Thulite Vein.
-const SKY_AND_GRAIN_SVG: &str = r##"<svg class="sky" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+/// Quiet sparse monochrome starfield matching Thulite Vein.
+const SKY_SVG: &str = r##"<svg class="sky" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
 <circle cx="58" cy="48" r="1.0" fill="#e6e6e6" opacity="0.28"/><circle cx="142" cy="96" r="1.4" fill="#e6e6e6" opacity="0.48"/>
 <circle cx="218" cy="162" r="1.5" fill="#e6e6e6" opacity="0.54"/><circle cx="294" cy="42" r="0.9" fill="#e6e6e6" opacity="0.24"/>
 <circle cx="368" cy="118" r="1.2" fill="#e6e6e6" opacity="0.38"/><circle cx="446" cy="64" r="1.6" fill="#e6e6e6" opacity="0.58"/>
@@ -51,7 +51,7 @@ const SKY_AND_GRAIN_SVG: &str = r##"<svg class="sky" viewBox="0 0 1600 1000" pre
 <circle cx="884" cy="896" r="0.9" fill="#e6e6e6" opacity="0.22"/><circle cx="1046" cy="942" r="1.4" fill="#e6e6e6" opacity="0.46"/>
 <circle cx="1224" cy="886" r="1.2" fill="#e6e6e6" opacity="0.36"/><circle cx="1378" cy="952" r="1.6" fill="#e6e6e6" opacity="0.58"/>
 <circle cx="1518" cy="916" r="1.1" fill="#e6e6e6" opacity="0.34"/>
-</svg><svg class="grain" aria-hidden="true"><filter id="thulite-grain"><feTurbulence type="fractalNoise" baseFrequency="0.80" numOctaves="3" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#thulite-grain)"/></svg>"##;
+</svg>"##;
 
 fn escape(s: &str) -> String {
     one_line(s)
@@ -142,7 +142,7 @@ impl Report {
         out.push_str(include_str!("html/fonts.css"));
         out.push_str(include_str!("html/report.css"));
         out.push_str("</style></head><body id=\"top\">");
-        out.push_str(SKY_AND_GRAIN_SVG);
+        out.push_str(SKY_SVG);
 
         let verdict = self.verdict();
         let (verdict_label, verdict_state) = match verdict {
