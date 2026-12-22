@@ -4,7 +4,7 @@
 //! headers with a bare name, and these values: basic strings (`"..."` with
 //! the escapes `\"`, `\\`, `\n`, `\t` and `\r`), literal strings (`'...'`),
 //! decimal integers, `true` and `false`, and arrays of strings, which may
-//! span lines.
+//! span lines. A byte order mark at the start is skipped.
 //!
 //! Everything else in TOML (dotted keys, inline tables, multi-line strings,
 //! floats, dates, arrays of other things) is an error with a line number.
@@ -98,6 +98,28 @@ fn is_bare_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Spaces and tabs are the only blanks inside a line.
+fn trim(text: &str) -> &str {
+    text.trim_matches([' ', '\t'])
+}
+
+/// TOML allows no control character but the tab, not even in a comment.
+fn refuse_control(text: &str) -> Result<(), ParseError> {
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        if let Some(ch) = line.chars().find(|c| c.is_ascii_control() && *c != '\t') {
+            return err(
+                idx.saturating_add(1),
+                format!("control character {ch:?} is not allowed"),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Reads one string starting at the opening quote. Returns the string and the
 /// text after the closing quote.
 fn read_string(text: &str, line: usize) -> Result<(String, &str), ParseError> {
@@ -147,7 +169,7 @@ fn strip_comment(text: &str) -> &str {
 }
 
 fn only_comment_left(text: &str, line: usize) -> Result<(), ParseError> {
-    let rest = strip_comment(text).trim();
+    let rest = trim(strip_comment(text));
     if rest.is_empty() {
         Ok(())
     } else {
@@ -161,7 +183,7 @@ fn parse_scalar(text: &str, line: usize) -> Result<Value, ParseError> {
         only_comment_left(rest, line)?;
         return Ok(Value::Str(value));
     }
-    let bare = strip_comment(text).trim();
+    let bare = trim(strip_comment(text));
     match bare {
         "true" => return Ok(Value::Bool(true)),
         "false" => return Ok(Value::Bool(false)),
@@ -169,7 +191,7 @@ fn parse_scalar(text: &str, line: usize) -> Result<Value, ParseError> {
         _ => {}
     }
     let digits = bare.strip_prefix('+').unwrap_or(bare);
-    let unsigned = digits.strip_prefix('-').unwrap_or(digits);
+    let unsigned = bare.strip_prefix(['+', '-']).unwrap_or(bare);
     let plain = !unsigned.is_empty()
         && unsigned.bytes().all(|b| b.is_ascii_digit() || b == b'_')
         && !unsigned.starts_with('_')
@@ -192,6 +214,8 @@ fn parse_scalar(text: &str, line: usize) -> Result<Value, ParseError> {
 /// # Errors
 /// Returns the first construct the reader does not support, with its line.
 pub fn parse(text: &str) -> Result<Document, ParseError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    refuse_control(text)?;
     let mut tables = vec![Table {
         name: String::new(),
         is_array: false,
@@ -201,7 +225,7 @@ pub fn parse(text: &str) -> Result<Document, ParseError> {
     let mut lines = text.lines().enumerate();
     while let Some((zero_idx, raw)) = lines.next() {
         let line_no = zero_idx.saturating_add(1);
-        let line = raw.trim();
+        let line = trim(raw);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -212,7 +236,7 @@ pub fn parse(text: &str) -> Result<Document, ParseError> {
         let Some((key, value_text)) = line.split_once('=') else {
             return err(line_no, format!("expected `key = value`, found `{line}`"));
         };
-        let key = key.trim();
+        let key = trim(key);
         if !is_bare_key(key) {
             return err(
                 line_no,
@@ -221,7 +245,7 @@ pub fn parse(text: &str) -> Result<Document, ParseError> {
                 ),
             );
         }
-        let value_text = value_text.trim();
+        let value_text = trim(value_text);
         let value = if let Some(after_bracket) = value_text.strip_prefix('[') {
             parse_array(after_bracket, line_no, &mut lines)?
         } else if value_text.starts_with('{') {
@@ -248,11 +272,11 @@ pub fn parse(text: &str) -> Result<Document, ParseError> {
 }
 
 fn parse_header(line: &str, line_no: usize, tables: &[Table]) -> Result<Table, ParseError> {
-    let body = strip_comment(line).trim();
+    let body = trim(strip_comment(line));
     let inner_of = |open: &str, close: &str| {
         body.strip_prefix(open)
             .and_then(|rest| rest.strip_suffix(close))
-            .map(str::trim)
+            .map(trim)
     };
     let (name, is_array) = if body.starts_with("[[") {
         match inner_of("[[", "]]") {
@@ -271,8 +295,13 @@ fn parse_header(line: &str, line_no: usize, tables: &[Table]) -> Result<Table, P
             format!("unsupported table name `{name}` (dotted and quoted names are not supported)"),
         );
     }
-    if let Some(earlier) = tables.iter().find(|table| table.name == name)
-        && (!is_array || !earlier.is_array)
+    let is_key = tables
+        .first()
+        .is_some_and(|top| top.entries.iter().any(|entry| entry.key == name));
+    if is_key
+        || tables
+            .iter()
+            .any(|table| table.name == name && !(is_array && table.is_array))
     {
         return err(line_no, format!("table `{name}` is defined twice"));
     }
@@ -296,7 +325,7 @@ fn parse_array<'a>(
     let mut line_no = start_line;
     let mut rest = first;
     loop {
-        rest = rest.trim_start();
+        rest = trim(rest);
         if rest.is_empty() || rest.starts_with('#') {
             let Some((zero_idx, next)) = lines.next() else {
                 return err(start_line, "unterminated array");
@@ -359,7 +388,7 @@ mod tests {
 
     #[test]
     fn string_escapes() {
-        let doc = parse("a = \"q\\\"b\\\\n\\n\\t\"\n").unwrap();
+        let doc = parse("\u{feff}a = \"q\\\"b\\\\n\\n\\t\"\r\n").unwrap();
         assert_eq!(
             doc.tables[0].entries[0].value,
             Value::Str("q\"b\\n\n\t".into())
@@ -390,6 +419,13 @@ mod tests {
             ("a = 01\n", "unsupported value"),
             ("a =\n", "missing value"),
             ("a = 99999999999999999999\n", "unsupported value"),
+            ("a = +-5\n", "unsupported value"),
+            ("a = 1\n[a]\n", "defined twice"),
+            ("a = 1\n[[a]]\n", "defined twice"),
+            ("a = 1 # \u{1}\n", "control character"),
+            ("a = 'x\u{7f}'\n", "control character"),
+            ("a = 1\rb = 2\n", "control character"),
+            ("a\u{a0}= 1\n", "unsupported key"),
         ] {
             let error = parse(text).unwrap_err();
             assert!(

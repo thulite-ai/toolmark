@@ -14,6 +14,7 @@
 - Archives with more than 4,096 members and ELF files with more than 65,279 sections are read to their end. Before, the rest was left out without a word.
 - The symbol reader finds PE delay-load imports and the functions that a WebAssembly object file defines.
 - A PE file that imports functions by number, or has no symbol table of its own, is noted in the report, since those functions have no name to match.
+- `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
 - `compare` refuses a report in which a JSON object has the same name twice.
 
 ### Changed
