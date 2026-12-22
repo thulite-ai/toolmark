@@ -134,12 +134,18 @@ pub(crate) fn write(dir: &Path, name: &str, text: &str) -> String {
 }
 
 /// Writes an executable shell script to `dir/name` and returns its path.
+///
+/// `install` writes the copy that runs. Linux does not start a file that is open
+/// for writing, and a file this process wrote can still be open in a process
+/// another test is starting.
 #[cfg(unix)]
 pub(crate) fn script(dir: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = write(dir, name, &format!("#!/bin/sh\n{body}\n"));
-    let mut permissions = std::fs::metadata(&path).expect("stat").permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&path, permissions).expect("chmod");
-    path
+    let text = write(dir, "script.txt", &format!("#!/bin/sh\n{body}\n"));
+    let path = dir.join(name);
+    let status = Command::new("install")
+        .args(["-m", "755", &text])
+        .arg(&path)
+        .status();
+    assert!(status.expect("run install").success());
+    path.to_str().expect("a UTF-8 path").to_owned()
 }
