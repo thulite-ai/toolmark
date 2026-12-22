@@ -1,11 +1,16 @@
 name: CI
 on: [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       matrix:
         rust: ["1.96.0", "1.100.1"]
@@ -14,7 +19,7 @@ jobs:
       RUSTDOCFLAGS: "-D warnings"
       CARGO_BUILD_JOBS: 2
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -31,12 +36,13 @@ jobs:
 
   verify-arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       RUSTDOCFLAGS: "-D warnings"
       CARGO_BUILD_JOBS: 2
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
