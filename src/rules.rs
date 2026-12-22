@@ -112,7 +112,7 @@ const X86_DIVISION: &[&str] = &[
     "div", "divb", "divw", "divl", "divq", "idiv", "idivb", "idivw", "idivl", "idivq",
 ];
 
-const AARCH64_DIVISION: &[&str] = &["udiv", "sdiv"];
+const AARCH64_DIVISION: &[&str] = &["udiv", "sdiv", "udivr", "sdivr"];
 
 /// Division and remainder routines of compiler support libraries.
 const DIVISION_ROUTINES: &[&str] = &[

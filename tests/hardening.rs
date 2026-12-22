@@ -388,3 +388,17 @@ fn a_body_that_runs_past_its_end_is_not_a_pass() {
         assert!(report(target, &asm).errors.is_empty(), "{asm}");
     }
 }
+
+#[test]
+fn sve_reversed_integer_division() {
+    for code in [
+        "sdivr z0.s, p0/m, z0.s, z1.s",
+        "udivr z0.d, p0/m, z0.d, z1.d",
+        "sdiv z0.s, p0/m, z0.s, z1.s",
+    ] {
+        assert!(
+            !passes(ARM, "forbid_division=true", &format!("{code}\nret")),
+            "{code}"
+        );
+    }
+}
