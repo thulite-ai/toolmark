@@ -1014,6 +1014,24 @@ fn a_part_that_calls_the_next_part_is_followed() {
     assert_eq!(report.failures[0].symbol, "f.part.1");
 }
 
+#[test]
+fn a_jump_behind_the_last_code_of_a_section_is_an_error() {
+    // Without a size `f` goes on to the end of its section.
+    let mut listing = finished(
+        ELF,
+        &[(0x10, GLOBAL, 0, "f")],
+        "10: jmp 0x40 <f+0x30>\n15: .",
+    );
+    listing.push_str("\nDisassembly of section .more:\n\n  40: f7 f1 \tdivl\t%ecx\n");
+    let report = inspect(X86, LIBRARY, NO_DIVISION, &listing);
+    assert_eq!(report.verdict(), Verdict::InspectionError);
+    let error = &report.errors[0];
+    assert!(
+        error.contains("goes to 0x40, which is in no function"),
+        "{error}"
+    );
+}
+
 /// Two sections of one ELF file, each with its symbols and its code.
 fn two_sections(sections: [(&str, &str, &str); 2]) -> String {
     let mut text = format!("probe:\tfile format {ELF}\n\nSYMBOL TABLE:\n");

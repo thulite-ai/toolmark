@@ -758,9 +758,11 @@ impl<'a> Linked<'a> {
                 if calls || members.iter().any(|idx| self.is_in(*idx, spot)) {
                     continue;
                 }
-                // A jump to the start of a function is a tail call.
+                // A jump to the start of a function is a tail call. The code of a
+                // function without a size can end before the jump gets there.
                 if self.starting_at(member, spot).is_none() {
-                    members.extend(self.around(member, spot));
+                    let around = self.around(member, spot);
+                    members.extend(around.filter(|idx| !members.contains(idx)));
                 }
             }
             // A part is known by its name. A jump table can lead to one that no
