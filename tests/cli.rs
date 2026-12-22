@@ -49,6 +49,38 @@ fn cargo_subcommand_is_the_same_program() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+/// A receipt from an earlier run must not stand in for a run that inspected nothing.
+#[test]
+fn a_refused_command_line_retires_an_older_receipt() {
+    let dir = scratch("cli-retire");
+    let policy = write(&dir, "toolmark.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let evidence = dir.join("evidence.json");
+    let path = evidence.to_str().unwrap();
+    let inline = format!("--evidence={path}");
+    let stored = |outcome: &str| {
+        let text = std::fs::read_to_string(&evidence).unwrap();
+        assert!(
+            text.contains(&format!("\"outcome\": \"{outcome}\"")),
+            "{text}"
+        );
+    };
+    for refused in [
+        &["asm", "--no-such-flag", "--evidence", path][..],
+        &["lnked", &inline],
+        &["linked", "--evidence", path],
+    ] {
+        let good = ["asm", "--policy", &policy, "--target", X86, &inline, &clean];
+        gate(&good).expect_exit(0);
+        stored("pass");
+        gate(refused).expect_exit(2);
+        stored("unknown");
+    }
+    // The refused words can name a file that was never a receipt.
+    gate(&["asm", "--no-such-flag", "--evidence", &clean]).expect_exit(2);
+    assert_eq!(std::fs::read_to_string(&clean).unwrap(), CLEAN);
+}
+
 /// An answer that cannot be stored must not pass, and `| head` must not change the verdict.
 #[cfg(target_os = "linux")]
 #[test]

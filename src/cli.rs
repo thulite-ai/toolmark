@@ -590,6 +590,7 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
             eprint_line(&format!(
                 "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
             ));
+            retire_receipts(args, &message);
             return ExitCode::from(EXIT_INSPECTION_ERROR);
         }
     };
@@ -634,15 +635,43 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
     }
     let exit = receipt.exit_code;
     if let Some(path) = &options.evidence
-        && let Err(error) = std::fs::write(path, receipt.render())
+        && !write_receipt(path, receipt)
     {
-        eprint_line(&format!(
-            "INSPECTION ERROR: cannot write the evidence envelope to {}: {error}",
-            one_line(&path.display().to_string())
-        ));
         return ExitCode::from(EXIT_INSPECTION_ERROR);
     }
     ExitCode::from(exit)
+}
+
+fn write_receipt(path: &Path, receipt: Evidence) -> bool {
+    std::fs::write(path, receipt.render())
+        .inspect_err(|error| {
+            eprint_line(&format!(
+                "INSPECTION ERROR: cannot write the evidence envelope to {}: {error}",
+                one_line(&path.display().to_string())
+            ));
+        })
+        .is_ok()
+}
+
+/// A command line that is refused inspects nothing, so a receipt from an earlier run must not
+/// stand in for this one. Any other file is left alone: these words may name anything.
+fn retire_receipts(args: &[String], message: &str) {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let path = match word.strip_prefix("--evidence") {
+            Some("") => words.next().map(String::as_str),
+            Some(rest) => rest.strip_prefix('='),
+            None => None,
+        };
+        if let Some(path) = path.map(Path::new)
+            && path.is_file()
+            && std::fs::read_to_string(path).is_ok_and(|old| old.contains("thulite-evidence-v1"))
+        {
+            let mut receipt = Evidence::new("check");
+            receipt.error(message);
+            write_receipt(path, receipt);
+        }
+    }
 }
 
 #[cfg(test)]
