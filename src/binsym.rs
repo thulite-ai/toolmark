@@ -77,17 +77,24 @@ pub struct BinarySymbols {
 /// (for example, a captured text listing for a replay test).
 #[must_use]
 pub fn parse(bytes: &[u8]) -> Option<BinarySymbols> {
+    parse_checked(bytes, &mut Vec::new())
+}
+
+/// [`parse`], and also lists every part of an ELF or Mach-O symbol table
+/// that could not be read: a table, entry or name outside the file, or a
+/// name with no terminator. Each one can hide a symbol.
+pub(crate) fn parse_checked(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
     if bytes.starts_with(b"!<arch>\n") {
-        return parse_archive(bytes);
+        return parse_archive(bytes, problems);
     }
     if bytes.starts_with(b"\x7fELF") {
-        return parse_elf(bytes);
+        return parse_elf(bytes, problems);
     }
     if bytes.starts_with(b"\0asm\x01\0\0\0") {
         return parse_wasm(bytes);
     }
     if is_macho_magic(bytes) {
-        return parse_macho(bytes);
+        return parse_macho(bytes, problems);
     }
     if bytes.starts_with(b"MZ") {
         return parse_pe(bytes);
@@ -134,6 +141,14 @@ fn read_u64(bytes: &[u8], at: usize, le: bool) -> Option<u64> {
     })
 }
 
+/// A symbol name at `offset` in a string table: `Err` when the offset is
+/// outside the table or the name has no terminator inside it.
+fn read_name(table: &[u8], offset: usize) -> Result<Option<String>, ()> {
+    let rest = table.get(offset..).ok_or(())?;
+    let end = rest.iter().position(|&b| b == 0).ok_or(())?;
+    Ok(read_cstr(rest, 0).filter(|_| end > 0))
+}
+
 fn read_cstr(table: &[u8], offset: usize) -> Option<String> {
     let rest = table.get(offset..)?;
     let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
@@ -144,7 +159,7 @@ fn read_cstr(table: &[u8], offset: usize) -> Option<String> {
     Some(String::from_utf8_lossy(slice).into_owned())
 }
 
-fn parse_archive(bytes: &[u8]) -> Option<BinarySymbols> {
+fn parse_archive(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
     let mut pos = 8_usize; // after "!<arch>\n"
     let mut symbols = Vec::new();
     let mut arch = None;
@@ -178,7 +193,7 @@ fn parse_archive(bytes: &[u8]) -> Option<BinarySymbols> {
             } else {
                 member
             };
-            if let Some(parsed) = parse(payload) {
+            if let Some(parsed) = parse_checked(payload, problems) {
                 members = members.saturating_add(1);
                 if arch.is_none() {
                     arch = parsed.arch;
@@ -211,7 +226,7 @@ fn parse_archive(bytes: &[u8]) -> Option<BinarySymbols> {
     clippy::too_many_lines,
     reason = "ELF32 and ELF64 section header and symbol table parsing share one layout pass"
 )]
-fn parse_elf(bytes: &[u8]) -> Option<BinarySymbols> {
+fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
     const SHT_SYMTAB: u32 = 2;
     const SHT_DYNSYM: u32 = 11;
     const STT_SECTION: u8 = 3;
@@ -277,6 +292,9 @@ fn parse_elf(bytes: &[u8]) -> Option<BinarySymbols> {
         for idx in 0..shnum.min(65536) {
             let Some((sec_kind, sec_offset, sec_size, sec_link, entry_len)) = sh_entry_range(idx)
             else {
+                problems.push(format!(
+                    "ELF section header {idx} of {shnum} lies outside the file"
+                ));
                 break;
             };
             if sec_kind != SHT_SYMTAB && sec_kind != SHT_DYNSYM {
@@ -293,21 +311,29 @@ fn parse_elf(bytes: &[u8]) -> Option<BinarySymbols> {
             } else {
                 min_entry
             };
-            let Some((_, str_off, str_size, _, _)) = sh_entry_range(sec_link) else {
-                continue;
-            };
-            let Some(strtab) = bytes.get(str_off..str_off.saturating_add(str_size)) else {
-                continue;
-            };
-            let Some(symtab) = bytes.get(sec_offset..sec_offset.saturating_add(sec_size)) else {
-                continue;
-            };
-            let count = symtab.len() / entsize;
             let section_tag = if sec_kind == SHT_DYNSYM {
                 ".dynsym"
             } else {
                 ".symtab"
             };
+            let Some(strtab) = sh_entry_range(sec_link).and_then(|(_, str_off, str_size, _, _)| {
+                bytes.get(str_off..str_off.checked_add(str_size)?)
+            }) else {
+                problems.push(format!(
+                    "ELF {section_tag}: its string table (section {sec_link}) lies outside the file"
+                ));
+                continue;
+            };
+            let Some(symtab) = sec_offset
+                .checked_add(sec_size)
+                .and_then(|end| bytes.get(sec_offset..end))
+            else {
+                problems.push(format!(
+                    "ELF {section_tag}: {sec_size} bytes at offset {sec_offset} lie outside the file"
+                ));
+                continue;
+            };
+            let count = symtab.len() / entsize;
             for sym_i in 0..count {
                 let Some(pos) = sym_i.checked_mul(entsize) else {
                     break;
@@ -339,11 +365,18 @@ fn parse_elf(bytes: &[u8]) -> Option<BinarySymbols> {
                 if st_type == STT_SECTION || st_type == STT_FILE {
                     continue;
                 }
-                let Some(name_off) = usize::try_from(st_name).ok() else {
-                    continue;
-                };
-                let Some(name) = read_cstr(strtab, name_off) else {
-                    continue;
+                let name = match usize::try_from(st_name)
+                    .map_err(|_| ())
+                    .and_then(|at| read_name(strtab, at))
+                {
+                    Ok(Some(name)) => name,
+                    Ok(None) => continue,
+                    Err(()) => {
+                        problems.push(format!(
+                            "ELF {section_tag}: symbol {sym_i} has a name outside its string table or with no terminator"
+                        ));
+                        continue;
+                    }
                 };
                 // Skip Arm/AArch64/RV mapping markers ($x, $d, $a, $t).
                 if name.starts_with('$') {
@@ -392,7 +425,7 @@ fn is_macho_magic(bytes: &[u8]) -> bool {
     )
 }
 
-fn parse_macho(bytes: &[u8]) -> Option<BinarySymbols> {
+fn parse_macho(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
     let magic = bytes.get(0..4)?;
     if magic == [0xca, 0xfe, 0xba, 0xbe] {
         // Fat / universal Mach-O (32-bit offsets).
@@ -401,12 +434,23 @@ fn parse_macho(bytes: &[u8]) -> Option<BinarySymbols> {
             return None;
         }
         let mut combined: Option<BinarySymbols> = None;
+        if nfat > 32 {
+            problems.push(format!(
+                "Mach-O universal file lists {nfat} slices; only the first 32 were read"
+            ));
+        }
         for idx in 0..nfat.min(32) {
             let entry = 8_usize.checked_add(idx.checked_mul(20)?)?;
             let off = usize::try_from(read_u32(bytes, entry.checked_add(8)?, false)?).ok()?;
             let size = usize::try_from(read_u32(bytes, entry.checked_add(12)?, false)?).ok()?;
             let slice = bytes.get(off..off.checked_add(size)?)?;
-            if let Some(parsed) = parse_macho_64(slice) {
+            let parsed = parse_macho_64(slice, problems);
+            if parsed.is_none() {
+                problems.push(format!(
+                    "Mach-O universal slice {idx} is not a readable 64-bit Mach-O file"
+                ));
+            }
+            if let Some(parsed) = parsed {
                 if let Some(acc) = combined.as_mut() {
                     acc.symbols.extend(parsed.symbols);
                 } else {
@@ -416,10 +460,14 @@ fn parse_macho(bytes: &[u8]) -> Option<BinarySymbols> {
         }
         return combined;
     }
-    parse_macho_64(bytes)
+    parse_macho_64(bytes, problems)
 }
 
-fn parse_macho_64(bytes: &[u8]) -> Option<BinarySymbols> {
+#[allow(
+    clippy::too_many_lines,
+    reason = "load commands and the symbol table read best in one pass"
+)]
+fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
     const LC_SYMTAB: u32 = 0x2;
     const N_STAB: u8 = 0xe0;
     const N_TYPE: u8 = 0x0e;
@@ -440,16 +488,25 @@ fn parse_macho_64(bytes: &[u8]) -> Option<BinarySymbols> {
 
     let mut symbols = Vec::new();
     let mut off = 32_usize; // sizeof(mach_header_64)
-    for _ in 0..ncmds.min(4096) {
+    for idx in 0..ncmds.min(4096) {
         let Some(cmd) = read_u32(bytes, off, le) else {
+            problems.push(format!(
+                "Mach-O load command {idx} of {ncmds} lies outside the file"
+            ));
             break;
         };
         let Some(cmdsize) =
             read_u32(bytes, off.checked_add(4)?, le).and_then(|v| usize::try_from(v).ok())
         else {
+            problems.push(format!(
+                "Mach-O load command {idx} of {ncmds} lies outside the file"
+            ));
             break;
         };
         if cmdsize < 8 {
+            problems.push(format!(
+                "Mach-O load command {idx} has a size of {cmdsize} bytes"
+            ));
             break;
         }
         if cmd == LC_SYMTAB && cmdsize >= 24 {
@@ -457,25 +514,44 @@ fn parse_macho_64(bytes: &[u8]) -> Option<BinarySymbols> {
             let nsyms = usize::try_from(read_u32(bytes, off.checked_add(12)?, le)?).ok()?;
             let stroff = usize::try_from(read_u32(bytes, off.checked_add(16)?, le)?).ok()?;
             let strsize = usize::try_from(read_u32(bytes, off.checked_add(20)?, le)?).ok()?;
-            if let Some(strtab) = bytes.get(stroff..stroff.saturating_add(strsize)) {
+            let strtab = stroff
+                .checked_add(strsize)
+                .and_then(|end| bytes.get(stroff..end));
+            if strtab.is_none() {
+                problems.push(format!(
+                    "Mach-O string table ({strsize} bytes at offset {stroff}) lies outside the file"
+                ));
+            }
+            if let Some(strtab) = strtab {
                 for sym_i in 0..nsyms {
-                    let Some(pos) = sym_i.checked_mul(16).and_then(|d| symoff.checked_add(d))
-                    else {
-                        break;
-                    };
-                    let Some(n_strx) =
-                        read_u32(bytes, pos, le).and_then(|v| usize::try_from(v).ok())
-                    else {
-                        break;
-                    };
-                    let Some(&n_type) = bytes.get(pos.saturating_add(4)) else {
+                    let entry = sym_i
+                        .checked_mul(16)
+                        .and_then(|d| symoff.checked_add(d))
+                        .and_then(|pos| Some((pos, read_u32(bytes, pos, le)?)))
+                        .and_then(|(pos, strx)| {
+                            Some((
+                                usize::try_from(strx).ok()?,
+                                *bytes.get(pos.checked_add(4)?)?,
+                            ))
+                        });
+                    let Some((n_strx, n_type)) = entry else {
+                        problems.push(format!(
+                            "Mach-O symbol table lists {nsyms} entries and entry {sym_i} lies outside the file"
+                        ));
                         break;
                     };
                     if (n_type & N_STAB) != 0 {
                         continue;
                     }
-                    let Some(name) = read_cstr(strtab, n_strx) else {
-                        continue;
+                    let name = match read_name(strtab, n_strx) {
+                        Ok(Some(name)) => name,
+                        Ok(None) => continue,
+                        Err(()) => {
+                            problems.push(format!(
+                                "Mach-O symbol {sym_i} has a name outside the string table or with no terminator"
+                            ));
+                            continue;
+                        }
                     };
                     let defined = (n_type & N_TYPE) != N_UNDF;
                     symbols.push(BinarySymbol {
@@ -982,8 +1058,7 @@ mod tests {
         out
     }
 
-    #[test]
-    fn parses_elf64_defined_and_undefined_symbols() {
+    fn elf64_sample() -> Vec<u8> {
         // Minimal ELF64 LE executable with .symtab + .strtab + .dynsym + .dynstr.
         let mut buf = vec![0u8; 64];
         buf[0..4].copy_from_slice(b"\x7fELF");
@@ -1044,6 +1119,12 @@ mod tests {
         buf[58..60].copy_from_slice(&64u16.to_le_bytes());
         buf[60..62].copy_from_slice(&5u16.to_le_bytes());
 
+        buf
+    }
+
+    #[test]
+    fn parses_elf64_defined_and_undefined_symbols() {
+        let buf = elf64_sample();
         let parsed = parse(&buf).unwrap();
         assert_eq!(parsed.kind, BinaryKind::Elf);
         assert_eq!(parsed.arch, Some(Arch::X86_64));
@@ -1068,8 +1149,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_macho_lc_symtab_defined_and_undefined() {
+    fn macho_sample() -> Vec<u8> {
         let mut buf = vec![0u8; 32 + 24];
         buf[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]); // MH_MAGIC_64 LE
         buf[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // ARM64
@@ -1101,6 +1181,12 @@ mod tests {
         buf[48..52].copy_from_slice(&u32::try_from(stroff).unwrap().to_le_bytes());
         buf[52..56].copy_from_slice(&u32::try_from(strsize).unwrap().to_le_bytes());
 
+        buf
+    }
+
+    #[test]
+    fn parses_macho_lc_symtab_defined_and_undefined() {
+        let buf = macho_sample();
         let parsed = parse(&buf).unwrap();
         assert_eq!(parsed.kind, BinaryKind::MachO);
         assert_eq!(parsed.arch, Some(Arch::Aarch64));
@@ -1226,6 +1312,85 @@ mod tests {
                 .symbols
                 .iter()
                 .any(|s| s.name == "aes_encrypt" && s.defined)
+        );
+    }
+
+    fn problems(bytes: &[u8]) -> Vec<String> {
+        let mut problems = Vec::new();
+        let _ = super::parse_checked(bytes, &mut problems);
+        problems
+    }
+
+    #[test]
+    fn whole_tables_report_no_problems() {
+        assert_eq!(problems(&elf64_sample()), Vec::<String>::new());
+        assert_eq!(problems(&macho_sample()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unreadable_elf_symbol_tables_are_reported() {
+        let sample = elf64_sample();
+        let shoff =
+            usize::try_from(u64::from_le_bytes(sample[40..48].try_into().unwrap())).unwrap();
+        let header = |idx: usize| shoff + idx * 64;
+        // .symtab moved past the end of the file.
+        let mut buf = sample.clone();
+        let at = header(3) + 24;
+        buf[at..at + 8].copy_from_slice(&0x10_0000_u64.to_le_bytes());
+        assert!(
+            problems(&buf).iter().any(|p| p.contains(".symtab")),
+            "{:?}",
+            problems(&buf)
+        );
+        // .strtab cut short, so `hello_entry` has no terminator.
+        let mut buf = sample.clone();
+        let at = header(1) + 32;
+        buf[at..at + 8].copy_from_slice(&5_u64.to_le_bytes());
+        assert!(problems(&buf).iter().any(|p| p.contains("no terminator")));
+        // A name offset past the string table.
+        let mut buf = sample.clone();
+        let symtab = usize::try_from(u64::from_le_bytes(
+            buf[header(3) + 24..header(3) + 32].try_into().unwrap(),
+        ))
+        .unwrap();
+        buf[symtab + 24..symtab + 28].copy_from_slice(&999_u32.to_le_bytes());
+        assert!(!problems(&buf).is_empty());
+        // Fewer section headers in the file than the header says.
+        let mut buf = sample;
+        buf[60..62].copy_from_slice(&9_u16.to_le_bytes());
+        assert!(
+            problems(&buf)
+                .iter()
+                .any(|p| p.contains("section header 5 of 9"))
+        );
+    }
+
+    #[test]
+    fn unreadable_macho_symbol_tables_are_reported() {
+        let sample = macho_sample();
+        // The string table ends inside `_memcmp`.
+        let mut buf = sample.clone();
+        buf[52..56].copy_from_slice(&10_u32.to_le_bytes());
+        assert!(problems(&buf).iter().any(|p| p.contains("no terminator")));
+        // More entries than the file holds.
+        let mut buf = sample.clone();
+        buf[44..48].copy_from_slice(&1000_u32.to_le_bytes());
+        assert!(
+            problems(&buf)
+                .iter()
+                .any(|p| p.contains("lists 1000 entries"))
+        );
+        // The string table past the end of the file.
+        let mut buf = sample.clone();
+        buf[48..52].copy_from_slice(&0x10_0000_u32.to_le_bytes());
+        assert!(problems(&buf).iter().any(|p| p.contains("string table")));
+        // The file ends inside the load commands.
+        let mut buf = sample;
+        buf.truncate(34);
+        assert!(
+            problems(&buf)
+                .iter()
+                .any(|p| p.contains("load command 0 of 1"))
         );
     }
 }

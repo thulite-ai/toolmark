@@ -1051,19 +1051,27 @@ pub(crate) fn inspect_artifact(
     source_lines: bool,
     (input, mut input_kind, bytes): (Input, InputKind, Vec<u8>),
 ) -> Result<Report, String> {
-    let bin_syms = binsym::parse(&bytes);
+    let mut table_problems = Vec::new();
+    let bin_syms = binsym::parse_checked(&bytes, &mut table_problems);
+    let closure_rules = !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty();
+    // A symbol the reader could not read may be the one a rule forbids.
+    let unreadable = |report: &mut Report| {
+        if closure_rules {
+            for problem in &table_problems {
+                report.errors.push(format!(
+                    "{problem}, so artifact symbol-closure rules cannot be verified"
+                ));
+            }
+        }
+    };
     if policy.symbols.is_empty()
-        && (!policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty())
+        && closure_rules
         && let Some(parsed) = bin_syms.as_ref()
     {
-        return inspect_binary_symbols_only(
-            policy,
-            policy_path,
-            target,
-            input,
-            parsed,
-            source_lines,
-        );
+        let mut report =
+            inspect_binary_symbols_only(policy, policy_path, target, input, parsed, source_lines)?;
+        unreadable(&mut report);
+        return Ok(report);
     }
     if !policy.symbols.is_empty()
         && let Some(parsed) = bin_syms.as_ref()
@@ -1124,6 +1132,7 @@ pub(crate) fn inspect_artifact(
         bin_syms.as_ref(),
         |ranges| objdump::disassemble_with_source_lines(&objdump, artifact, ranges, source_lines),
     )?;
+    unreadable(&mut report);
     if source_lines && !report.symbols.is_empty() {
         let has_source_lines = report
             .symbols

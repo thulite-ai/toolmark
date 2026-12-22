@@ -648,3 +648,26 @@ fn vein_html_highlights_offending_instructions_cfg_blocks_and_sorts_failures_fir
         );
     }
 }
+
+#[test]
+fn a_damaged_symbol_table_is_not_a_closure_pass() {
+    let dir = scratch("damaged_symbol_table");
+    // The string table ends inside `_bcmp`, which the reader used to cut to
+    // `_bc` and then pass a `bcmp` ban.
+    let mut cut = synthetic_macho();
+    cut[52..56].copy_from_slice(&10_u32.to_le_bytes());
+    // The table claims more entries than the file holds.
+    let mut short = synthetic_macho();
+    short[44..48].copy_from_slice(&40_u32.to_le_bytes());
+    for (name, bytes, banned, problem) in [
+        ("cut.macho", cut, "bcmp", "no terminator"),
+        ("short.macho", short, "memcmp", "lists 40 entries"),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        gate(&["linked", "--forbid-symbol", banned, path.to_str().unwrap()])
+            .expect_exit(2)
+            .expect_text(problem)
+            .expect_text("artifact symbol-closure rules cannot be verified");
+    }
+}
