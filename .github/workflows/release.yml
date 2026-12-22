@@ -96,7 +96,7 @@ jobs:
           stage="dist/${ARCHIVE}"
           mkdir -p "$stage"
           for bin in $BINS; do cp "target/$TARGET/release/$bin" "$stage/"; done
-          cp LICENSE-APACHE LICENSE-MIT README.md SECURITY.md "$stage/"
+          cp LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md README.md SECURITY.md "$stage/"
           epoch=$(git log -1 --format=%ct)
           tar_bin=tar
           if [ "$(uname)" = "Darwin" ]; then
