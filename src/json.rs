@@ -471,6 +471,14 @@ impl<'a> Parser<'a> {
         }
         self.expect_byte(b'}')?;
         self.depth = self.depth.saturating_sub(1);
+        let mut names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|pair| pair.first() == pair.last()) {
+            return Err(format!(
+                "a JSON object that ends at byte {} has the same name twice",
+                self.at
+            ));
+        }
         Ok(Value::Obj(fields))
     }
 }
@@ -507,6 +515,7 @@ mod tests {
             "[1,]",
             r#"{"a": 01}"#,
             r#""unterminated"#,
+            r#"{"a": 1, "b": 2, "\u0061": 3}"#,
             "{} extra",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
