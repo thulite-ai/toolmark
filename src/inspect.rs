@@ -5,22 +5,24 @@
 //! applies to the run and which functions it selects, and both hand
 //! [`crate::rules::check`] the same [`Body`] model.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::asm;
+mod follow;
+
+use follow::{Code, Root, follow};
+
+use crate::asm::{self, AsmFunction};
 use crate::binsym::{self, BinaryKind, BinarySymbol, BinarySymbols};
 use crate::demangle::{display, plain_target, spellings};
 use crate::model::{Arch, Body, Format, InputKind, Insn, Mode};
 use crate::objdump::{self, Decoded, Range, RangeDump, Symbol};
 use crate::policy::{Policy, Selector, SymbolRule, glob_match};
 use crate::report::{Input, Report, SymbolReport, count};
-use crate::rules::{self, BranchKind, Check, Finding, flow::Control};
+use crate::rules::{self, BranchKind, Check, Finding};
 use crate::sha256;
-
-/// Maximum call-chain depth traversed by `follow_calls = true`.
-const MAX_CALL_DEPTH: usize = 16;
+use crate::split::{self, Tie};
 
 /// One symbol audited by artifact-wide `forbid_symbols` / `require_symbols`.
 struct AuditedSymbol {
@@ -100,12 +102,14 @@ struct Candidate {
     raw: Vec<String>,
     /// Every spelling a policy may use for any of its names.
     spellings: Vec<String>,
+    /// The archive member or the assembly file it is in.
+    home: String,
     /// Where it is, for messages.
     place: String,
 }
 
 impl Candidate {
-    fn new(raw: Vec<String>, format: Format, place: String) -> Self {
+    fn new(raw: Vec<String>, format: Format, home: &str, place: String) -> Self {
         let mut all: Vec<String> = raw
             .iter()
             .flat_map(|name| spellings(name, format))
@@ -115,8 +119,25 @@ impl Candidate {
         Self {
             raw,
             spellings: all,
+            home: home.to_owned(),
             place,
         }
+    }
+
+    /// Every function that this one was made from according to its names, with
+    /// what it is to them.
+    fn origins(&self) -> impl Iterator<Item = ((&str, &str), Tie)> {
+        self.raw
+            .iter()
+            .flat_map(|raw| split::origins(raw))
+            .map(|(origin, tie)| ((self.home.as_str(), origin), tie))
+    }
+
+    /// Its names, each with the place they are unique in.
+    fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.raw
+            .iter()
+            .map(|raw| (self.home.as_str(), raw.as_str()))
     }
 
     fn matches(&self, selector: &Selector) -> bool {
@@ -166,12 +187,7 @@ fn plan(policy: &Policy, candidates: &[Candidate], report: &mut Report) -> Vec<(
             report.errors.push(problem);
             continue;
         }
-        let selected: Vec<usize> = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| candidate.matches(&rule.selector))
-            .map(|(idx, _)| idx)
-            .collect();
+        let selected = select(candidates, &rule.selector);
         if selected.is_empty() {
             if rule.allow_inlined {
                 report.not_checked.push(format!(
@@ -210,7 +226,46 @@ fn plan(policy: &Policy, candidates: &[Candidate], report: &mut Report) -> Vec<(
             report.mode, report.arch
         ));
     }
+    note_copies(candidates, &pairs, report);
     pairs
+}
+
+/// The functions that `selector` names. A part such as `f.cold` is checked with
+/// `f` and does not count beside it.
+fn select(candidates: &[Candidate], selector: &Selector) -> Vec<usize> {
+    let matching = candidates.iter().enumerate();
+    let mut found: Vec<(usize, &Candidate)> = matching
+        .filter(|(_, candidate)| candidate.matches(selector))
+        .collect();
+    let names: BTreeSet<(&str, &str)> = found.iter().flat_map(|(_, c)| c.names()).collect();
+    found.retain(|(_, candidate)| {
+        !candidate
+            .origins()
+            .any(|(origin, tie)| tie == Tie::Part && names.contains(&origin))
+    });
+    found.into_iter().map(|(idx, _)| idx).collect()
+}
+
+/// A compiler can make a changed copy of a function and call that one. Says so
+/// when no policy entry checks the copy.
+fn note_copies(candidates: &[Candidate], pairs: &[(usize, usize)], report: &mut Report) {
+    let checked: BTreeSet<usize> = pairs.iter().map(|(_, idx)| *idx).collect();
+    let selected = checked.iter().filter_map(|idx| candidates.get(*idx));
+    let names: BTreeSet<(&str, &str)> = selected.flat_map(Candidate::names).collect();
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let copied = |((_, origin), tie)| match tie {
+            Tie::Copy if names.contains(&(candidate.home.as_str(), origin)) => Some(origin),
+            _ => None,
+        };
+        if !checked.contains(&idx)
+            && let Some(origin) = candidate.origins().find_map(copied)
+        {
+            report.warnings.push(format!(
+                "`{}` is a changed copy of `{origin}` that the compiler made, and no policy entry checks it",
+                candidate.raw.join("` = `")
+            ));
+        }
+    }
 }
 
 #[allow(
@@ -348,319 +403,70 @@ fn audit_symbol_closure(
     }
 }
 
-fn direct_call_sites(arch: Arch, body: &Body) -> Vec<(usize, Option<&str>)> {
-    let mut sites = Vec::new();
-    for (idx, insn) in body.insns.iter().enumerate() {
-        let ctl = rules::flow::control(arch, insn);
-        let call = rules::is_call(arch, insn);
-        let external_jump = rules::is_jump(arch, insn)
-            && insn.target_local.is_none()
-            && !matches!(ctl, Control::Return | Control::Stop);
-        let external_cond_tail = matches!(ctl, Control::Leave { conditional: true })
-            && (insn.target_symbol.is_some() || insn.slot_symbol.is_some());
-        if call || external_jump || external_cond_tail {
-            let target = insn
-                .target_symbol
-                .as_deref()
-                .or(insn.slot_symbol.as_deref());
-            sites.push((idx, target));
-        }
-    }
-    sites
-}
-
-fn find_callee_candidates(
-    candidates: &[Candidate],
-    format: Format,
-    raw_target: &str,
-) -> Vec<usize> {
-    let plain = plain_target(raw_target);
-    let mut exact: Vec<usize> = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, cand)| {
-            cand.raw.iter().any(|r| {
-                let rp = plain_target(r);
-                rp == plain
-                    || (format == Format::MachO
-                        && (rp.strip_prefix('_') == Some(plain)
-                            || plain.strip_prefix('_') == Some(rp)))
-            })
-        })
-        .map(|(idx, _)| idx)
-        .collect();
-    if !exact.is_empty() {
-        exact.sort_unstable();
-        exact.dedup();
-        return exact;
-    }
-    let target_spellings = spellings(plain, format);
-    let mut by_spelling: Vec<usize> = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, cand)| cand.spellings.iter().any(|s| target_spellings.contains(s)))
-        .map(|(idx, _)| idx)
-        .collect();
-    by_spelling.sort_unstable();
-    by_spelling.dedup();
-    by_spelling
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "BFS call-closure traversal keeps cycle detection, depth limits, and allowlisting in one pass"
-)]
-fn apply_follow_calls(
-    report: &mut Report,
-    format: Format,
-    candidates: &[Candidate],
-    roots: &[(usize, usize, &SymbolRule)],
-    mut get_body: impl FnMut(usize) -> Result<Body, Vec<String>>,
-) {
-    let mut emitted_by_candidate: BTreeMap<usize, usize> = BTreeMap::new();
-    for &(sym_report_idx, cand_idx, _) in roots {
-        emitted_by_candidate
-            .entry(cand_idx)
-            .or_insert(sym_report_idx);
-    }
-
-    for &(root_sym_idx, root_cand_idx, rule) in roots {
-        if !rule.follow_calls {
-            continue;
-        }
-        let Some(root_shown) = report.symbols.get(root_sym_idx).map(|s| s.shown.clone()) else {
-            continue;
-        };
-        let callee_rule = rule.without_wipe();
-        let mut visited: BTreeSet<usize> = BTreeSet::from([root_cand_idx]);
-        let mut queue: VecDeque<(usize, String, usize)> = VecDeque::new();
-        queue.push_back((root_cand_idx, root_shown.clone(), 0));
-
-        let mut checked_callees = 0_usize;
-        let mut allowlisted = 0_usize;
-        let mut violations = 0_usize;
-        let mut observed = Vec::new();
-
-        while let Some((cur_idx, cur_shown, depth)) = queue.pop_front() {
-            let Ok(cur_body) = get_body(cur_idx) else {
-                continue;
-            };
-            let sites = direct_call_sites(report.arch, &cur_body);
-            for (insn_idx, target_opt) in sites {
-                let Some(insn) = cur_body.insns.get(insn_idx) else {
-                    continue;
-                };
-                let Some(raw_target) = target_opt else {
-                    violations = violations.saturating_add(1);
-                    let f = Finding {
-                        symbol: cur_shown.clone(),
-                        rule: "follow_calls",
-                        at: insn.at.clone(),
-                        instruction: insn.text(),
-                        detail: "indirect or unnamed call/jump target cannot be resolved under follow_calls = true".to_owned(),
-                        source_file: insn.source_file.clone(),
-                        source_line: insn.source_line,
-                    };
-                    if !report.failures.contains(&f) {
-                        report.failures.push(f);
-                    }
-                    observed.push(format!(
-                        "{cur_shown} -> <unresolved> at {}: FAILED (indirect or unnamed target)",
-                        insn.at
-                    ));
-                    continue;
-                };
-                let plain = plain_target(raw_target);
-                let target_spellings = spellings(plain, format);
-                let target_shown = display(plain, format);
-                let is_allowed = rule.allow_callees.iter().any(|pat| {
-                    glob_match(pat, raw_target)
-                        || glob_match(pat, plain)
-                        || target_spellings.iter().any(|s| glob_match(pat, s))
-                });
-                if is_allowed {
-                    allowlisted = allowlisted.saturating_add(1);
-                    observed.push(format!("{cur_shown} -> {target_shown}: allowlisted"));
-                    continue;
-                }
-
-                let matches = find_callee_candidates(candidates, format, raw_target);
-                if matches.is_empty() {
-                    violations = violations.saturating_add(1);
-                    let f = Finding {
-                        symbol: cur_shown.clone(),
-                        rule: "follow_calls",
-                        at: insn.at.clone(),
-                        instruction: insn.text(),
-                        detail: format!(
-                            "calls unchecked external helper `{target_shown}` not present in artifact and not listed in allow_callees"
-                        ),
-                        source_file: insn.source_file.clone(),
-                        source_line: insn.source_line,
-                    };
-                    if !report.failures.contains(&f) {
-                        report.failures.push(f);
-                    }
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown}: FAILED (unchecked external helper)"
-                    ));
-                    continue;
-                }
-                if matches.len() > 1 {
-                    violations = violations.saturating_add(1);
-                    let f = Finding {
-                        symbol: cur_shown.clone(),
-                        rule: "follow_calls",
-                        at: insn.at.clone(),
-                        instruction: insn.text(),
-                        detail: format!(
-                            "calls ambiguous helper `{target_shown}` matching {} definitions in artifact",
-                            matches.len()
-                        ),
-                        source_file: insn.source_file.clone(),
-                        source_line: insn.source_line,
-                    };
-                    if !report.failures.contains(&f) {
-                        report.failures.push(f);
-                    }
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown}: FAILED (ambiguous callee)"
-                    ));
-                    continue;
-                }
-                let Some(&callee_idx) = matches.first() else {
-                    continue;
-                };
-                if !visited.insert(callee_idx) {
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown}: cycle (already visited)"
-                    ));
-                    continue;
-                }
-                let next_depth = depth.saturating_add(1);
-                if next_depth > MAX_CALL_DEPTH {
-                    violations = violations.saturating_add(1);
-                    let f = Finding {
-                        symbol: cur_shown.clone(),
-                        rule: "follow_calls",
-                        at: insn.at.clone(),
-                        instruction: insn.text(),
-                        detail: format!(
-                            "transitive call depth exceeded limit of {MAX_CALL_DEPTH} at `{target_shown}`"
-                        ),
-                        source_file: insn.source_file.clone(),
-                        source_line: insn.source_line,
-                    };
-                    if !report.failures.contains(&f) {
-                        report.failures.push(f);
-                    }
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown}: FAILED (depth > {MAX_CALL_DEPTH})"
-                    ));
-                    continue;
-                }
-                let callee_body = match get_body(callee_idx) {
-                    Ok(body) => body,
-                    Err(problems) => {
-                        violations = violations.saturating_add(1);
-                        for problem in problems {
-                            report.errors.push(format!("{target_shown}: {problem}"));
-                        }
-                        observed.push(format!(
-                            "{cur_shown} -> {target_shown} (depth {next_depth}): ERROR (incomplete decode)"
-                        ));
-                        continue;
-                    }
-                };
-                checked_callees = checked_callees.saturating_add(1);
-                if let Some(insn) = rules::flow::runs_off_end(report.arch, &callee_body) {
-                    violations = violations.saturating_add(1);
-                    report.errors.push(runs_past_end(&target_shown, insn));
-                }
-                let outcome = rules::check_with_helpers(
-                    report.arch,
-                    format,
-                    &callee_body,
-                    &callee_rule,
-                    &target_shown,
-                    &BTreeSet::new(),
-                );
-                if outcome.incomplete {
-                    violations = violations.saturating_add(1);
-                    report.errors.push(format!(
-                        "{target_shown}: data-flow analysis exceeded its step limit"
-                    ));
-                }
-                if !outcome.findings.is_empty() {
-                    violations = violations.saturating_add(outcome.findings.len());
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown} (depth {next_depth}): FAILED ({})",
-                        count(outcome.findings.len(), "finding")
-                    ));
-                } else if !outcome.incomplete {
-                    observed.push(format!(
-                        "{cur_shown} -> {target_shown} (depth {next_depth}): ok"
-                    ));
-                }
-                for finding in outcome.findings {
-                    if !report.failures.contains(&finding) {
-                        report.failures.push(finding);
-                    }
-                }
-                if let Some(&existing_idx) = emitted_by_candidate.get(&callee_idx) {
-                    if let Some(existing) = report.symbols.get_mut(existing_idx) {
-                        for check in outcome.checks {
-                            if !existing.checks.iter().any(|c| c.rule == check.rule) {
-                                existing.checks.push(check);
-                            }
-                        }
-                        if existing.timing_profile.is_none() {
-                            existing.timing_profile = callee_rule.timing_profile;
-                        }
-                    }
-                } else if let Some(callee_cand) = candidates.get(callee_idx) {
-                    let sym_idx = report.symbols.len();
-                    report.symbols.push(SymbolReport {
-                        entry: format!(
-                            "transitive callee of `{root_shown}` (depth {next_depth}, {})",
-                            entry_text(rule)
-                        ),
-                        shown: target_shown.clone(),
-                        raw: callee_cand.raw.clone(),
-                        place: callee_body.place.clone(),
-                        instruction_count: callee_body.insns.len(),
-                        body: callee_body,
-                        timing_profile: callee_rule.timing_profile,
-                        checks: outcome.checks,
-                    });
-                    emitted_by_candidate.insert(callee_idx, sym_idx);
-                }
-                queue.push_back((callee_idx, target_shown, next_depth));
-            }
-        }
-
-        if let Some(root_sym) = report.symbols.get_mut(root_sym_idx) {
-            root_sym.checks.push(Check {
-                rule: "follow_calls",
-                passed: violations == 0,
-                summary: format!(
-                    "{} checked, {allowlisted} allowlisted, {}",
-                    count(checked_callees, "transitive callee"),
-                    count(violations, "violation")
-                ),
-                observed,
-                wipe_coverage: None,
-            });
-        }
-    }
-}
-
 fn runs_past_end(shown: &str, insn: &Insn) -> String {
     format!(
         "{shown}: {}: `{}` can run past the end of the body into code that was not checked",
         insn.at,
         insn.text()
     )
+}
+
+/// Applies the policy to the functions that `pairs` selected: pairs of an index
+/// into the policy and one into `candidates`. `code_of` reads the code of a
+/// candidate or says why it cannot be read completely.
+fn judge(
+    policy: &Policy,
+    report: &mut Report,
+    format: Format,
+    candidates: &[Candidate],
+    pairs: &[(usize, usize)],
+    mut code_of: impl FnMut(usize) -> Result<Code, Vec<String>>,
+) {
+    let mut codes: BTreeMap<usize, Result<Code, Vec<String>>> = BTreeMap::new();
+    for (_, idx) in pairs {
+        codes.entry(*idx).or_insert_with(|| code_of(*idx));
+    }
+    let mut broken = BTreeSet::new();
+    let mut selected = Vec::new();
+    for (rule_idx, idx) in pairs {
+        let (Some(rule), Some(candidate), Some(code)) = (
+            policy.symbols.get(*rule_idx),
+            candidates.get(*idx),
+            codes.get(idx),
+        ) else {
+            continue;
+        };
+        match code {
+            Ok(code) => selected.push(Selected {
+                cand_idx: *idx,
+                rule,
+                candidate,
+                body: &code.body,
+            }),
+            Err(problems) if broken.insert(*idx) => {
+                let shown = candidate.shown(format, &rule.selector);
+                for problem in problems {
+                    report.errors.push(format!("{shown}: {problem}"));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    let first = report.symbols.len();
+    apply(report, format, candidates, &selected);
+    let roots: Vec<Root<'_>> = selected
+        .iter()
+        .enumerate()
+        .map(|(offset, item)| Root {
+            report: first.saturating_add(offset),
+            candidate: item.cand_idx,
+            rule: item.rule,
+        })
+        .collect();
+    drop(selected);
+    follow(report, format, candidates, &roots, |idx| {
+        codes.entry(idx).or_insert_with(|| code_of(idx)).clone()
+    });
 }
 
 struct Selected<'p, 'b> {
@@ -821,7 +627,10 @@ pub fn inspect_asm(
     report
         .facts
         .push(format!("assembly dialect: {} for {arch}", format.name()));
-    let mut functions = Vec::new();
+    let mut read: Vec<asm::AsmFile> = Vec::new();
+    // Which file and which of its functions each candidate is.
+    let mut functions: Vec<(usize, usize)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     for (path, bytes) in files {
         report.inputs.push(Input {
             path: path.clone(),
@@ -829,127 +638,65 @@ pub fn inspect_asm(
         });
         let text = std::str::from_utf8(bytes)
             .map_err(|_| format!("{path}: the assembly file is not UTF-8 text"))?;
-        if text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with(".intel_syntax") || line.starts_with(".syntax")
-        }) {
-            report.errors.push(format!(
-                "{path}: the file switches assembler syntax (`.intel_syntax`); x86-64 assembly is read in AT&T syntax only"
-            ));
-            continue;
+        let file = asm::read(arch, format, path, text);
+        let before = candidates.len();
+        for (piece, raw, place) in file.functions() {
+            functions.push((read.len(), piece));
+            candidates.push(Candidate::new(raw, format, path, place));
         }
-        let found = asm::parse(arch, format, path, text);
-        if found.is_empty() {
+        if candidates.len() == before {
             report
                 .errors
                 .push(format!("{path}: no function was found in the file"));
         }
-        functions.extend(found);
+        read.push(file);
     }
-    let candidates: Vec<Candidate> = functions
-        .iter()
-        .map(|function| {
-            let mut raw = vec![function.body.symbol.clone()];
-            raw.extend(function.body.aliases.iter().cloned());
-            Candidate::new(raw, format, function.body.place.clone())
-        })
-        .collect();
     if !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty() {
-        let mut defined_names: BTreeSet<String> = BTreeSet::new();
-        let mut audited = Vec::new();
-        for function in &functions {
-            defined_names.insert(plain_target(&function.body.symbol).to_owned());
-            audited.push(AuditedSymbol {
-                raw: function.body.symbol.clone(),
-                module: None,
-                section: ".text".to_owned(),
-                defined: true,
-                format,
-            });
-            for alias in &function.body.aliases {
-                defined_names.insert(plain_target(alias).to_owned());
-                audited.push(AuditedSymbol {
-                    raw: alias.clone(),
-                    module: None,
-                    section: ".text".to_owned(),
-                    defined: true,
-                    format,
-                });
-            }
+        let audited = |raw: &str, defined: bool| AuditedSymbol {
+            raw: raw.to_owned(),
+            module: None,
+            section: if defined { ".text" } else { "extern" }.to_owned(),
+            defined,
+            format,
+        };
+        let names = || candidates.iter().flat_map(|candidate| &candidate.raw);
+        let defined: BTreeSet<&str> = names().map(|name| plain_target(name)).collect();
+        let mut symbols: Vec<AuditedSymbol> = names().map(|name| audited(name, true)).collect();
+        for file in &read {
+            let outside = file.outside().into_iter();
+            symbols.extend(
+                outside
+                    .filter(|name| !defined.contains(plain_target(name)))
+                    .map(|name| audited(name, false)),
+            );
         }
-        for function in &functions {
-            for insn in &function.body.insns {
-                for raw in insn.target_symbol.iter().chain(&insn.slot_symbol) {
-                    let plain = plain_target(raw);
-                    if !defined_names.contains(plain) {
-                        audited.push(AuditedSymbol {
-                            raw: raw.clone(),
-                            module: None,
-                            section: "extern".to_owned(),
-                            defined: false,
-                            format,
-                        });
-                    }
-                }
-            }
-        }
-        audit_symbol_closure(policy, &audited, "assembly", &mut report);
+        audit_symbol_closure(policy, &symbols, "assembly", &mut report);
     }
 
-    let mut selected = Vec::new();
-    for (rule_idx, idx) in plan(policy, &candidates, &mut report) {
-        let (Some(rule), Some(candidate), Some(function)) = (
-            policy.symbols.get(rule_idx),
-            candidates.get(idx),
-            functions.get(idx),
-        ) else {
-            continue;
+    let pairs = plan(policy, &candidates, &mut report);
+    judge(policy, &mut report, format, &candidates, &pairs, |idx| {
+        let found = functions
+            .get(idx)
+            .and_then(|(file, piece)| Some(read.get(*file)?.function(*piece)));
+        let Some(AsmFunction { body, problems }) = found else {
+            return Err(vec![
+                "the function was not found in the assembly".to_owned(),
+            ]);
         };
-        let shown = candidate.shown(format, &rule.selector);
-        if function.body.insns.is_empty() {
-            report.errors.push(format!(
-                "{shown}: no instructions were found for the symbol at {}",
-                function.body.place
-            ));
-            continue;
+        if !problems.is_empty() {
+            return Err(problems);
         }
-        if !function.problems.is_empty() {
-            for problem in &function.problems {
-                report.errors.push(format!("{shown}: {problem}"));
-            }
-            continue;
+        if body.insns.is_empty() {
+            return Err(vec![format!(
+                "no instructions were found for the symbol at {}",
+                body.place
+            )]);
         }
-        selected.push(Selected {
-            cand_idx: idx,
-            rule,
-            candidate,
-            body: &function.body,
-        });
-    }
-    let sym_base = report.symbols.len();
-    apply(&mut report, format, &candidates, &selected);
-    let roots: Vec<(usize, usize, &SymbolRule)> = selected
-        .iter()
-        .enumerate()
-        .map(|(offset, item)| (sym_base.saturating_add(offset), item.cand_idx, item.rule))
-        .collect();
-    if roots.iter().any(|(_, _, rule)| rule.follow_calls) {
-        apply_follow_calls(&mut report, format, &candidates, &roots, |cand_idx| {
-            let Some(function) = functions.get(cand_idx) else {
-                return Err(vec!["callee body not found in assembly".to_owned()]);
-            };
-            if function.body.insns.is_empty() {
-                return Err(vec![format!(
-                    "no instructions were found for the symbol at {}",
-                    function.body.place
-                )]);
-            }
-            if !function.problems.is_empty() {
-                return Err(function.problems.clone());
-            }
-            Ok(function.body.clone())
-        });
-    }
+        Ok(Code {
+            body,
+            callees: BTreeMap::new(),
+        })
+    });
     Ok(finish(report))
 }
 
@@ -1453,6 +1200,7 @@ fn inspect_linked_text_internal(
         candidates.push(Candidate::new(
             members.iter().map(|symbol| symbol.name.clone()).collect(),
             format,
+            member,
             place,
         ));
         all_ranges.push(Range {
@@ -1496,71 +1244,28 @@ fn inspect_linked_text_internal(
         .map(|(pos, idx)| (*idx, pos))
         .collect();
 
-    let mut bodies: BTreeMap<usize, Result<Body, Vec<String>>> = BTreeMap::new();
-    let decode_idx = |idx: usize, bodies: &mut BTreeMap<usize, Result<Body, Vec<String>>>| {
-        if bodies.contains_key(&idx) {
-            return;
-        }
+    judge(policy, &mut report, format, &candidates, &pairs, |idx| {
+        let dumped = dump_pos.get(&idx);
         let body = match (
             candidates.get(idx),
-            dump_pos.get(&idx).and_then(|&pos| ranges.get(pos)),
+            dumped.and_then(|pos| ranges.get(*pos)),
             end_notes.get(idx),
-            dump_pos.get(&idx).and_then(|&pos| dumps.get(pos)),
+            dumped.and_then(|pos| dumps.get(*pos)),
         ) {
             (Some(candidate), Some(range), Some(note), Some(dump)) => {
-                linked_body(arch, candidate, range, note, dump, &slots)
+                linked_body(arch, candidate, range, note, dump, &slots)?
             }
-            _ => Err(vec![
-                "the disassembler returned nothing for the symbol's range".to_owned(),
-            ]),
-        };
-        bodies.insert(idx, body);
-    };
-
-    for &(_, idx) in &pairs {
-        decode_idx(idx, &mut bodies);
-    }
-    let mut reported_broken: Vec<usize> = Vec::new();
-    let mut selected = Vec::new();
-    for (rule_idx, idx) in pairs {
-        let (Some(rule), Some(candidate)) = (policy.symbols.get(rule_idx), candidates.get(idx))
-        else {
-            continue;
-        };
-        match bodies.get(&idx) {
-            Some(Ok(body)) => selected.push(Selected {
-                cand_idx: idx,
-                rule,
-                candidate,
-                body,
-            }),
-            Some(Err(problems)) if !reported_broken.contains(&idx) => {
-                reported_broken.push(idx);
-                let shown = candidate.shown(format, &rule.selector);
-                for problem in problems {
-                    report.errors.push(format!("{shown}: {problem}"));
-                }
+            _ => {
+                return Err(vec![
+                    "the disassembler returned nothing for the symbol's range".to_owned(),
+                ]);
             }
-            Some(Err(_)) | None => {}
-        }
-    }
-    let sym_base = report.symbols.len();
-    apply(&mut report, format, &candidates, &selected);
-    let roots: Vec<(usize, usize, &SymbolRule)> = selected
-        .iter()
-        .enumerate()
-        .map(|(offset, item)| (sym_base.saturating_add(offset), item.cand_idx, item.rule))
-        .collect();
-    drop(selected);
-    if any_follow {
-        apply_follow_calls(&mut report, format, &candidates, &roots, |cand_idx| {
-            decode_idx(cand_idx, &mut bodies);
-            bodies
-                .get(&cand_idx)
-                .cloned()
-                .unwrap_or_else(|| Err(vec!["callee body not decoded".to_owned()]))
-        });
-    }
+        };
+        Ok(Code {
+            body,
+            callees: BTreeMap::new(),
+        })
+    });
     Ok(finish(report))
 }
 
@@ -1665,6 +1370,7 @@ fn linked_body(
             }
         ),
         insns,
+        parts: Vec::new(),
         join_points,
         barriers: 0,
     })

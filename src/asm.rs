@@ -1,18 +1,25 @@
 //! Reader for compiler-emitted assembly (`rustc --emit=asm`, `cc -S`).
 //!
-//! It understands the GNU assembler dialect LLVM writes for ELF and for
-//! Mach-O targets, with x86-64 in AT&T syntax. A function runs from its
-//! `.type name,@function` directive to its `.size` directive where those
-//! exist, and otherwise from one non-local label in a code section to the
-//! next.
+//! It understands the GNU assembler dialect that LLVM and GCC write for ELF
+//! and for Mach-O targets, with x86-64 in AT&T syntax. A function runs from
+//! its label to its `.size` directive where a `.type name,@function` says that
+//! it has one, and otherwise from one non-local label in a code section to the
+//! next. Code that the compiler placed elsewhere and that the function jumps
+//! to belongs to it as well.
 //!
-//! Bytes placed in a function with a data directive are not instructions the
-//! rules can read. They are recorded as an inspection problem for that
-//! function and never skipped in silence.
+//! Whatever the reader does not follow, such as bytes from a data directive, a
+//! macro or a directive it does not know, is an inspection problem for the
+//! function it is in and never skipped in silence.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod directives;
+mod pieces;
+mod reader;
+mod sections;
+mod text;
 
-use crate::model::{Arch, Body, Format, Insn};
+pub(crate) use pieces::{AsmFile, read};
+
+use crate::model::{Arch, Body, Format};
 
 /// GNU as and LLVM spell encoding overrides as separate tokens. Keep the
 /// entire chain for diagnostics and repeat semantics in both readers.
@@ -100,12 +107,6 @@ pub(crate) fn ambiguous_x86(mnemonic: &str, operands: &str) -> bool {
     }
 }
 
-/// Directives that put raw bytes into the current section.
-const DATA_DIRECTIVES: &[&str] = &[
-    ".insn", ".byte", ".short", ".word", ".long", ".quad", ".inst", ".int", ".hword", ".2byte",
-    ".4byte", ".8byte", ".ascii", ".asciz", ".string", ".zero", ".fill", ".space", ".skip",
-];
-
 /// One function as read from an assembly file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsmFunction {
@@ -115,176 +116,13 @@ pub struct AsmFunction {
     pub problems: Vec<String>,
 }
 
-struct Open {
-    symbol: String,
-    aliases: Vec<String>,
-    start_line: usize,
-    end_line: usize,
-    /// Whether a `.type` directive opened the function, so that only its
-    /// `.size` directive closes it.
-    typed: bool,
-    insns: Vec<Insn>,
-    /// The operand text of each instruction with its original letter case.
-    raw_operands: Vec<String>,
-    labels: BTreeMap<String, usize>,
-    numeric: BTreeMap<String, Vec<usize>>,
-    barriers: usize,
-    in_inline_asm: bool,
-    problems: Vec<String>,
-}
-
-impl Open {
-    fn new(symbol: &str, line: usize, typed: bool) -> Self {
-        Self {
-            symbol: symbol.to_owned(),
-            aliases: Vec::new(),
-            start_line: line,
-            end_line: line,
-            typed,
-            insns: Vec::new(),
-            raw_operands: Vec::new(),
-            labels: BTreeMap::new(),
-            numeric: BTreeMap::new(),
-            barriers: 0,
-            in_inline_asm: false,
-            problems: Vec::new(),
-        }
-    }
-}
-
 fn is_local_label(format: Format, label: &str) -> bool {
     match format {
         Format::Elf => label.starts_with('.'),
-        // Every global Mach-O symbol starts with an underscore.
-        Format::MachO => !label.starts_with('_'),
+        // C, C++, Rust and Swift names start with an underscore. The methods of
+        // Objective-C are `-[Class name]` and `+[Class name]`.
+        Format::MachO => !label.starts_with(['_', '-', '+']),
     }
-}
-
-fn strip_comment(arch: Arch, format: Format, line: &str) -> &str {
-    let cut = |text: &'_ str, marker: &str| -> usize { text.find(marker).unwrap_or(text.len()) };
-    let end = match (arch, format) {
-        // `#` starts a comment in AT&T syntax; `$` marks an immediate.
-        (Arch::X86_64 | Arch::Riscv64, _) => cut(line, "#"),
-        // On AArch64 `#` marks an immediate.
-        (Arch::Aarch64, Format::Elf) => cut(line, "//"),
-        (Arch::Aarch64, Format::MachO) => cut(line, "//").min(cut(line, ";")),
-    };
-    line.get(..end).unwrap_or(line)
-}
-
-/// Whether a section directive opens a section that holds code.
-fn section_is_code(line: &str) -> Option<bool> {
-    let first = line.split_whitespace().next()?;
-    match first {
-        ".text" => return Some(true),
-        ".data" | ".bss" | ".rodata" => return Some(false),
-        ".section" => {}
-        _ => return None,
-    }
-    let rest = line.get(first.len()..)?.trim();
-    let mut parts = rest.split(',').map(str::trim);
-    let name = parts.next()?.trim_matches('"');
-    let second = parts.next();
-    if name == "__TEXT" {
-        // Mach-O: segment, section, type, attributes.
-        return Some(second == Some("__text") || rest.contains("pure_instructions"));
-    }
-    if name.starts_with("__") {
-        return Some(false);
-    }
-    if let Some(flags) = second.and_then(|f| f.strip_prefix('"')?.strip_suffix('"')) {
-        return Some(flags.contains('x'));
-    }
-    Some(name == ".text" || name.starts_with(".text."))
-}
-
-fn split_label(code: &str) -> Option<(&str, &str)> {
-    let (label, rest) = code.split_once(':')?;
-    let plain = !label.is_empty()
-        && !label.bytes().any(|b| {
-            b.is_ascii_whitespace() || matches!(b, b',' | b'(' | b')' | b'[' | b']' | b'%' | b'#')
-        });
-    plain.then_some((label, rest))
-}
-
-/// Splits a single assembly line on unquoted `;` statement separators while
-/// keeping x86-64 prefix chains such as `rep;stosq` joined to their target
-/// instruction.
-fn split_statements(arch: Arch, code: &str) -> Vec<String> {
-    let mut raw_parts = Vec::new();
-    let mut start = 0_usize;
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, ch) in code.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_quotes => escaped = true,
-            '"' => in_quotes = !in_quotes,
-            ';' if !in_quotes => {
-                let piece = code.get(start..idx).unwrap_or("").trim();
-                if !piece.is_empty() {
-                    raw_parts.push(piece);
-                }
-                start = idx.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    let tail = code.get(start..).unwrap_or("").trim();
-    if !tail.is_empty() {
-        raw_parts.push(tail);
-    }
-
-    let mut out: Vec<String> = Vec::new();
-    let mut pending_prefix = String::new();
-    for piece in raw_parts {
-        let is_prefix_only = arch == Arch::X86_64
-            && !piece.is_empty()
-            && piece
-                .split_whitespace()
-                .all(|word| x86_prefix(&word.to_ascii_lowercase()));
-        if is_prefix_only {
-            if !pending_prefix.is_empty() {
-                pending_prefix.push(' ');
-            }
-            pending_prefix.push_str(piece);
-        } else if !pending_prefix.is_empty() {
-            pending_prefix.push(' ');
-            pending_prefix.push_str(piece);
-            out.push(std::mem::take(&mut pending_prefix));
-        } else {
-            out.push(piece.to_owned());
-        }
-    }
-    if !pending_prefix.is_empty() {
-        out.push(pending_prefix);
-    }
-    out
-}
-
-fn parse_instruction(arch: Arch, at: String, code: &str) -> Option<(Insn, String)> {
-    let (mnemonic, rest) = mnemonic_and_rest(arch, code);
-    let mnemonic = crate::rules::canonical(arch, mnemonic);
-    if mnemonic.is_empty() {
-        return None;
-    }
-    let raw = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-    let shown = if raw.is_empty() {
-        mnemonic.clone()
-    } else {
-        format!("{mnemonic} {raw}")
-    };
-    let insn = Insn {
-        at,
-        mnemonic,
-        operands: raw.to_ascii_lowercase(),
-        shown,
-        ..Insn::default()
-    };
-    Some((insn, raw))
 }
 
 /// The symbol whose table slot an operand reads, if it reads one.
@@ -315,335 +153,14 @@ fn slot_symbol(operands: &str) -> Option<String> {
     None
 }
 
-fn close(arch: Arch, file: &str, open: Open, out: &mut Vec<AsmFunction>) {
-    let Open {
-        symbol,
-        aliases,
-        start_line,
-        end_line,
-        mut insns,
-        raw_operands,
-        labels,
-        numeric,
-        barriers,
-        problems,
-        ..
-    } = open;
-    for (i, (insn, raw)) in insns.iter_mut().zip(&raw_operands).enumerate() {
-        insn.slot_symbol = slot_symbol(raw);
-        if !crate::rules::takes_code_target(arch, &insn.mnemonic) || raw.starts_with('*') {
-            continue;
-        }
-        let target = match arch {
-            Arch::X86_64 => raw.as_str(),
-            Arch::Aarch64 | Arch::Riscv64 => raw.rsplit(',').next().unwrap_or(raw).trim(),
-        };
-        let numbered = target
-            .strip_suffix(['b', 'f'])
-            .and_then(|n| numeric.get(n))
-            .and_then(|positions| {
-                let after = positions.partition_point(|&pos| pos <= i);
-                let idx = if target.ends_with('b') {
-                    after.checked_sub(1)?
-                } else {
-                    after
-                };
-                positions.get(idx)
-            });
-        if let Some(index) = labels.get(target).or(numbered) {
-            insn.target_local = Some(*index);
-        } else if !target.is_empty() {
-            insn.target_symbol = Some(target.to_owned());
-        }
-    }
-    let join_points: BTreeSet<usize> = labels
-        .values()
-        .chain(numeric.values().flatten())
-        .copied()
-        .filter(|index| *index < insns.len())
-        .collect();
-    out.push(AsmFunction {
-        body: Body {
-            symbol,
-            aliases,
-            place: format!(
-                "{file}:{start_line}..{end_line} ({} instructions)",
-                insns.len()
-            ),
-            insns,
-            join_points,
-            barriers,
-        },
-        problems,
-    });
-}
-
-/// Parses a quoted assembly string starting at `"` and returns the unescaped
-/// text plus the remaining slice after the closing quote.
-fn parse_asm_quoted(text: &str) -> Option<(String, &str)> {
-    let rest = text.trim_start().strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
-        match ch {
-            '"' => return Some((out, rest.get(idx.saturating_add(1)..).unwrap_or(""))),
-            '\\' => match chars.next() {
-                Some((_, '"')) => out.push('"'),
-                Some((_, '\\')) => out.push('\\'),
-                Some((_, 'n')) => out.push('\n'),
-                Some((_, 't')) => out.push('\t'),
-                Some((_, 'r')) => out.push('\r'),
-                Some((_, 'x')) => {
-                    let mut code = chars.next()?.1.to_digit(16)?;
-                    if let Some(d) = chars.peek().and_then(|(_, c)| c.to_digit(16)) {
-                        chars.next();
-                        code = code * 16 + d;
-                    }
-                    out.push(char::from_u32(code)?);
-                }
-                Some((_, first @ '0'..='7')) => {
-                    let mut code = first.to_digit(8)?;
-                    for _ in 0..2 {
-                        let Some(d) = chars.peek().and_then(|(_, c)| c.to_digit(8)) else {
-                            break;
-                        };
-                        chars.next();
-                        code = code * 8 + d;
-                    }
-                    out.push(char::from_u32(code)?);
-                }
-                Some((_, other)) => out.push(other),
-                None => return None,
-            },
-            other => out.push(other),
-        }
-    }
-    None
-}
-
-/// Parses `.file <id> "<path>"` or `.file <id> "<dir>" "<name>" [md5 ...]`.
-fn parse_file_directive(code: &str) -> Option<(u32, String)> {
-    let rest = code.strip_prefix(".file")?;
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let rest = rest.trim_start();
-    let id_end = rest.find(char::is_whitespace)?;
-    let id: u32 = rest.get(..id_end)?.parse().ok()?;
-    let after_id = rest.get(id_end..)?.trim_start();
-    let (first, after_first) = parse_asm_quoted(after_id)?;
-    let path = if let Some((second, _)) = parse_asm_quoted(after_first) {
-        if first.is_empty() || second.starts_with('/') {
-            second
-        } else {
-            format!("{}/{second}", first.trim_end_matches('/'))
-        }
-    } else {
-        first
-    };
-    (!path.is_empty()).then_some((id, path))
-}
-
-/// Parses `.loc <file_id> <line> [...]`. Line 0 clears the source location.
-fn parse_loc_directive(code: &str) -> Option<(u32, u32)> {
-    let rest = code.strip_prefix(".loc")?;
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let mut words = rest.split_whitespace();
-    let file_id = words.next()?.parse::<u32>().ok()?;
-    let line = words.next()?.parse::<u32>().ok()?;
-    Some((file_id, line))
-}
-
 /// Reads every function in the text of one assembly file. `file` is the name
 /// to show in locations.
 #[must_use]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one pass over the lines with one arm per kind of line reads best in one place"
-)]
 pub fn parse(arch: Arch, format: Format, file: &str, text: &str) -> Vec<AsmFunction> {
-    let mut out = Vec::new();
-    let mut current: Option<Open> = None;
-    let mut in_code = true;
-    let mut objects: BTreeSet<String> = BTreeSet::new();
-    let mut source_files: BTreeMap<u32, String> = BTreeMap::new();
-    let mut current_loc: Option<(String, u32)> = None;
-
-    for (zero_idx, raw_line) in text.lines().enumerate() {
-        let line_no = zero_idx.saturating_add(1);
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Inline assembly is bracketed by matched start/end marker comments.
-        let is_barrier_start = matches!(trimmed, "#APP" | "//APP")
-            || (trimmed.ends_with("InlineAsm Start")
-                && (trimmed.starts_with('#') || trimmed.starts_with(';')));
-        let is_barrier_end = matches!(trimmed, "#NO_APP" | "//NO_APP")
-            || (trimmed.ends_with("InlineAsm End")
-                && (trimmed.starts_with('#') || trimmed.starts_with(';')));
-        if is_barrier_start {
-            if let Some(open) = current.as_mut() {
-                open.in_inline_asm = true;
-            }
-            continue;
-        }
-        if is_barrier_end {
-            if let Some(open) = current.as_mut()
-                && open.in_inline_asm
-            {
-                open.barriers = open.barriers.saturating_add(1);
-                open.in_inline_asm = false;
-            }
-            continue;
-        }
-        let code = if trimmed.starts_with(".file") {
-            trimmed
-        } else {
-            strip_comment(arch, format, trimmed).trim()
-        };
-        if code.is_empty() {
-            continue;
-        }
-
-        for part in split_statements(arch, code) {
-            let code = part.as_str();
-            if let Some((id, path)) = parse_file_directive(code) {
-                source_files.insert(id, path);
-                continue;
-            }
-            if let Some((file_id, src_line)) = parse_loc_directive(code) {
-                current_loc = if src_line == 0 {
-                    None
-                } else {
-                    source_files
-                        .get(&file_id)
-                        .map(|path| (path.clone(), src_line))
-                };
-                continue;
-            }
-            if let Some(is_code) = section_is_code(code) {
-                if let Some(open) = current.take() {
-                    close(arch, file, open, &mut out);
-                }
-                current_loc = None;
-                in_code = is_code;
-                continue;
-            }
-
-            if let Some(rest) = code.strip_prefix(".type") {
-                if let Some((symbol, kind)) = rest.split_once(',') {
-                    let symbol = symbol.trim();
-                    let kind = kind.trim();
-                    if kind == "@function" || kind == "%function" {
-                        if let Some(open) = current.take() {
-                            close(arch, file, open, &mut out);
-                        }
-                        objects.remove(symbol);
-                        current_loc = None;
-                        current = Some(Open::new(symbol, line_no, true));
-                    } else {
-                        objects.insert(symbol.to_owned());
-                    }
-                }
-                continue;
-            }
-
-            if let Some(rest) = code.strip_prefix(".size") {
-                let named = rest.split(',').next().unwrap_or("").trim();
-                if current.as_ref().is_some_and(|open| open.symbol == named)
-                    && let Some(mut open) = current.take()
-                {
-                    open.end_line = line_no;
-                    close(arch, file, open, &mut out);
-                    current_loc = None;
-                }
-                continue;
-            }
-
-            let mut statement = code;
-            if let Some((label, rest)) = split_label(code) {
-                statement = rest.trim();
-                let numbered = label.bytes().all(|b| b.is_ascii_digit());
-                let local = numbered || is_local_label(format, label);
-                match current.as_mut() {
-                    Some(open) if open.symbol == label => {}
-                    Some(open) if numbered => {
-                        open.numeric
-                            .entry(label.to_owned())
-                            .or_default()
-                            .push(open.insns.len());
-                    }
-                    Some(open) if local => {
-                        open.labels.insert(label.to_owned(), open.insns.len());
-                    }
-                    Some(open) if open.typed || open.insns.is_empty() => {
-                        // A second global name inside a function with stated
-                        // bounds, or at the very start of one, is another name
-                        // for the same code.
-                        if open.insns.is_empty() {
-                            open.aliases.push(label.to_owned());
-                        }
-                        open.labels.insert(label.to_owned(), open.insns.len());
-                    }
-                    Some(_) => {
-                        if let Some(open) = current.take() {
-                            close(arch, file, open, &mut out);
-                        }
-                        current_loc = None;
-                        if in_code && !objects.contains(label) {
-                            current = Some(Open::new(label, line_no, false));
-                        }
-                    }
-                    None => {
-                        current_loc = None;
-                        if in_code && !local && !objects.contains(label) {
-                            current = Some(Open::new(label, line_no, false));
-                        }
-                    }
-                }
-                if statement.is_empty() {
-                    continue;
-                }
-            }
-
-            let Some(open) = current.as_mut() else {
-                continue;
-            };
-            open.end_line = line_no;
-            if statement.starts_with('.') {
-                let directive = statement.split_whitespace().next().unwrap_or("");
-                if DATA_DIRECTIVES.contains(&directive) {
-                    open.problems.push(format!(
-                        "{file}:{line_no}: `{directive}` puts bytes in the function that are not decoded as instructions"
-                    ));
-                }
-                continue;
-            }
-            if let Some((mut insn, raw)) =
-                parse_instruction(arch, format!("{file}:{line_no}"), statement)
-            {
-                if arch == Arch::X86_64 && ambiguous_x86(&insn.mnemonic, &insn.operands) {
-                    open.problems.push(format!(
-                        "{file}:{line_no}: unrecognized or incomplete x86 prefix in `{statement}`"
-                    ));
-                }
-                if let Some((src_file, src_line)) = &current_loc {
-                    insn.source_file = Some(src_file.clone());
-                    insn.source_line = Some(*src_line);
-                }
-                open.insns.push(insn);
-                open.raw_operands.push(raw);
-            }
-        }
-    }
-
-    if let Some(open) = current.take() {
-        close(arch, file, open, &mut out);
-    }
-    out
+    let file = read(arch, format, file, text);
+    file.functions()
+        .map(|(idx, ..)| file.function(idx))
+        .collect()
 }
 
 #[cfg(test)]
@@ -777,6 +294,28 @@ _table:\n\
             functions[1].body.insns[1].slot_symbol.as_deref(),
             Some("_memset")
         );
+    }
+
+    #[test]
+    fn mach_o_functions_have_names_without_an_underscore_too() {
+        let text = "\t.text\n_first:\n\tnop\nloop:\n\tb.ne\tloop\n\tret\n\
+\"-[Box open:]\":\n\tudiv\tx0, x0, x1\n\tret\n\
+\t.globl\tstart, other\nstart:\n\tret\n\
+\t.private_extern\tinner\ninner:\n\tret\n";
+        let functions = parse(Arch::Aarch64, Format::MachO, "m.s", text);
+        let read: Vec<_> = functions
+            .iter()
+            .map(|f| (f.body.symbol.as_str(), f.body.insns.len()))
+            .collect();
+        // A plain label stays in the function around it, so its code is checked there.
+        let expected = [
+            ("_first", 3),
+            ("-[Box open:]", 2),
+            ("start", 1),
+            ("inner", 1),
+        ];
+        assert_eq!(read, expected);
+        assert_eq!(functions[0].body.insns[1].target_local, Some(1));
     }
 
     #[test]

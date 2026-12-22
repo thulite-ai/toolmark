@@ -15,6 +15,7 @@ const BLOCK_LEFT: usize = 96;
 fn leaders(arch: Arch, body: &Body) -> Vec<usize> {
     let n = body.insns.len();
     let mut starts = BTreeSet::from([0, n]);
+    starts.extend(&body.parts);
     for (i, insn) in body.insns.iter().enumerate() {
         let transfer = control(arch, insn);
         if let Control::Jump(t) | Control::Branch(t) = transfer
@@ -245,6 +246,12 @@ pub(super) fn render(
         } else if matches!(ctl, Control::Jump(_) | Control::Branch(_)) {
             exit = Some("Outside");
         }
+        // The part of the function that follows is placed somewhere else.
+        let gap = body.parts.contains(&end);
+        if gap && matches!(ctl, Control::Fall | Control::Branch(_)) {
+            let ends = crate::rules::is_call(arch, last);
+            exit = exit.or(Some(if ends { "No return" } else { "Falls off" }));
+        }
         if let Some(exit_label) = exit {
             let _ = write!(
                 out,
@@ -253,10 +260,12 @@ pub(super) fn render(
                 y.saturating_add(4)
             );
         }
-        if matches!(
-            ctl,
-            Control::Fall | Control::Branch(_) | Control::Leave { conditional: true }
-        ) {
+        if !gap
+            && matches!(
+                ctl,
+                Control::Fall | Control::Branch(_) | Control::Leave { conditional: true }
+            )
+        {
             let _ = write!(
                 out,
                 r#"<path class="edge fallthrough" d="M212 {} v30" marker-end="url(#arrow{id})"/>"#,

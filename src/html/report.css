@@ -600,6 +600,11 @@ tr { scroll-margin-top: 76px; }
 tr:target { background: rgb(255 255 255 / 0.07); }
 tbody tr:hover, tr.related { background: rgb(255 255 255 / 0.035); }
 
+tbody tr.part td {
+  padding-top: 20px;
+  color: var(--hornblende);
+}
+
 tbody tr.fail-row {
   background: rgba(239, 116, 103, 0.06);
 }

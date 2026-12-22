@@ -121,9 +121,9 @@ pub(crate) fn runs_off_end(arch: Arch, body: &Body) -> Option<&Insn> {
         let insn = body.insns.get(i)?;
         let past = |t: usize| t >= n;
         let off = match control(arch, insn) {
-            Control::Fall => past(i.saturating_add(1)) && !super::is_call(arch, insn),
-            Control::Leave { conditional: true } => past(i.saturating_add(1)),
-            Control::Branch(t) => past(t) || past(i.saturating_add(1)),
+            Control::Fall => past(body.next(i)) && !super::is_call(arch, insn),
+            Control::Leave { conditional: true } => past(body.next(i)),
+            Control::Branch(t) => past(t) || past(body.next(i)),
             Control::Jump(t) => past(t),
             Control::Leave { conditional: false } | Control::Return | Control::Stop => false,
         };
@@ -168,10 +168,10 @@ impl Flow {
                 }
             };
             match control(arch, insn) {
-                Control::Fall | Control::Leave { conditional: true } => edge(i.saturating_add(1)),
+                Control::Fall | Control::Leave { conditional: true } => edge(body.next(i)),
                 Control::Jump(t) => edge(t),
                 Control::Branch(t) => {
-                    edge(i.saturating_add(1));
+                    edge(body.next(i));
                     edge(t);
                 }
                 Control::Leave { conditional: false } | Control::Return | Control::Stop => {}

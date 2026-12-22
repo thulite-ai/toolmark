@@ -611,14 +611,14 @@ fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
                     Arch::Aarch64 => a64_step(ctx, i, insn, &mut st, &mut log),
                     Arch::Riscv64 => rv::step(ctx, insn, &mut st, &mut log),
                 }
-                edges.push(i.saturating_add(1));
+                edges.push(body.next(i));
             }
             Control::Jump(t) => edges.push(t),
             Control::Branch(t) => {
                 if base_mnemonic(&insn.mnemonic).starts_with("loop") {
                     st.regs.remove("%rcx");
                 }
-                edges.push(i.saturating_add(1));
+                edges.push(body.next(i));
                 edges.push(t);
             }
             Control::Return => {
@@ -645,7 +645,7 @@ fn analyze(ctx: &Ctx<'_>, body: &Body, target: Option<WipeTarget>) -> Analysis {
                 }
                 exits.insert(i, tail);
                 if conditional {
-                    edges.push(i.saturating_add(1));
+                    edges.push(body.next(i));
                 }
             }
             Control::Stop => {}

@@ -40,8 +40,8 @@ exit `2`.
 | `name` | string | Select one function by raw name, demangled Rust path (legacy or v0), or un-genericized path. Choose one of `name`, `prefix`, or `drop_impls`. |
 | `prefix` | string | Select every function whose demangled name starts with this prefix (`""` selects all functions). |
 | `drop_impls` | string | Select every `<path::Type as core::ops::drop::Drop>::drop` under this crate/module path (excludes `drop_in_place` glue). |
-| `no_float_div` | bool | Reject floating-point division instructions (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv*`/`fidiv*`; AArch64 `fdiv`/`fdivr`, RV64 `fdiv.*`). |
-| `forbid_division` | bool | Includes `no_float_div` plus integer division (`div`/`idiv`, `udiv`/`sdiv`, RV64 `div*` and `rem*`) and compiler-rt/libgcc division helper calls (`__udivti3`, `__aeabi_uidiv`, etc.). |
+| `no_float_div` | bool | Reject floating-point division instructions (x86-64 `divss`, `divsd`, `divps`, `divpd`, `vdiv*`, x87 `fdiv*`/`fidiv*`/`fprem*`; AArch64 `fdiv`/`fdivr`; RV64 `fdiv.*`, `vfdiv.*`) and calls to routines that divide in software (`__divdf3`, `fmod`). |
+| `forbid_division` | bool | Includes `no_float_div` plus integer division (`div`/`idiv`, `udiv`/`sdiv`, RV64 `div*`, `rem*`, `vdiv*` and `vrem*`) and compiler-rt/libgcc division helper calls (`__udivti3`, `__aeabi_uidiv`, `__udivei4`, etc.). |
 | `forbid_mnemonics` | string array | Reject any listed mnemonic (for example `["divsd", "fdiv"]`). |
 | `no_branches` or `forbid_branches` | bool | Reject conditional branches, indirect jumps (`jmp *%reg`, jump tables, non-GOT `jmp *slot(%rip)`, `br`), indirect calls (`call *%reg`, `blr`), and conditional string repeats (`repe`/`repne`). Verified linker GOT slots pass. Also enforces `forbid_vt_compare` (`memcmp`, `bcmp`, `__memcmpeq`, `wmemcmp`, `strcmp`, `strncmp`, and libc `__memcmp_*`/`__strcmp_*`/`__strncmp_*` variants). |
 | `allow_loop_back_edges` | bool | With `no_branches`: accept conditional branches jumping backward inside the same body and list them. |
@@ -60,7 +60,7 @@ exit `2`.
 | `min_barriers` | integer | With `require_wipe` (`asm` mode only): minimum matched inline-assembly barrier marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, `InlineAsm Start`/`End`). |
 | `allow_inlined` | bool | Allow the symbol to be absent from the input (reported under `not checked` instead of exit `2`). |
 | `all_matches` | bool | With `name`: check every function the name matches instead of failing as ambiguous. |
-| `follow_calls` | bool | Transitively inspect direct call and tail-call targets under the same constant-time rules (cycle-protected, depth-bounded to 16), failing closed on unchecked external or indirect targets not matching `allow_callees`. |
+| `follow_calls` | bool | Transitively inspect direct call and tail-call targets under the same constant-time rules (cycle-protected, depth-bounded to 16), failing closed on unchecked external or indirect targets not matching `allow_callees`. Code that the compiler split off from the function is checked without it (see below). |
 | `allow_callees` | string array | With `follow_calls = true`: exact names or `*` glob patterns for known-safe external callees exempted from transitive inspection. |
 | `mode` | `"asm"` or `"linked"` | Scope this entry to one mode. |
 | `arch` | `"x86_64"`, `"aarch64"` or `"riscv64"` | Scope this entry to one architecture. |
@@ -145,6 +145,34 @@ division and remainder fail the profile. RV64 byte tracking supports
 base-plus-immediate integer accesses and simple pointer copies and offsets.
 The operation floor counts direct zero-register stores. RV64 `slice_ct_eq`
 and `min_memset_bytes` are unsupported and cause exit 2.
+
+### Which code belongs to a function
+
+Compilers do not always keep a function in one piece. They move code that
+rarely runs to another section, and they share code between functions. The
+rules for `f` cover this code too:
+
+- **Parts.** A jump or branch from `f` into code elsewhere makes that code a
+  part of `f`, unless another function starts there. `f.cold`, `f.__part.1` and
+  `f.eh` are parts of `f` by their name, also when only a jump table leads to
+  them. The report gives the place of each part.
+- **Split-off functions.** `f` calls `f.part.0`, `f.extracted` and the
+  `OUTLINED_FUNCTION_*` of LLVM. The constant-time rules of `f` hold for them as
+  well, reported as the check `split_code`.
+- **Changed copies.** `f.constprop.0`, `f.isra.0`, `f.specialized.1` and
+  `f.clone.0` are copies that callers use in place of `f`. A copy that no policy
+  entry checks is a warning.
+
+A jump to the start of another function is a tail call. `follow_calls` covers
+those.
+
+`toolmark asm` reads what compilers write. What it does not follow is an
+inspection error for the function around it: bytes from a data directive, a
+macro, `.rept`, `.if`, an unknown directive, a switch to another syntax or to
+code that is not 64-bit, a `.size` that ends somewhere else, and a branch to a
+label that the file does not have. A name that stands for one of several
+functions, picked when the program starts (`@gnu_indirect_function`), is an
+error as well. Name those functions instead.
 
 ## Data-flow model & explicit limitations
 

@@ -267,6 +267,9 @@ impl Report {
                 "follow_calls" => {
                     "every non-allowlisted direct callee reachable from passing symbols satisfied the caller's constant-time rules within the call-depth bound"
                 }
+                "split_code" => {
+                    "code that the compiler took out of passing symbols and that they call satisfied the same constant-time rules"
+                }
                 _ => continue,
             };
             out.push(line.to_owned());
@@ -976,6 +979,9 @@ fn sarif_rule_description(rule: &str) -> &'static str {
         }
         "follow_calls" => {
             "Transitively check direct callees under the caller's constant-time rules"
+        }
+        "split_code" => {
+            "Check code that the compiler split off into other functions under the caller's constant-time rules"
         }
         _ => "Toolmark constant-time or wipe policy rule",
     }

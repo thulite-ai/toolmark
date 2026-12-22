@@ -76,6 +76,9 @@ fn counter_test(arch: Arch, insn: &Insn) -> bool {
 }
 
 fn shape(arch: Arch, body: &Body) -> Result<(), (usize, &'static str)> {
+    if let Some(&part) = body.parts.first() {
+        return Err((part, "a part of the function is placed elsewhere"));
+    }
     let flow = flow::Flow::new(arch, body, false);
     let first = body
         .insns

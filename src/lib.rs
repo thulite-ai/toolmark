@@ -39,4 +39,5 @@ pub mod policy;
 pub mod report;
 pub mod rules;
 pub mod sha256;
+mod split;
 pub mod toml;

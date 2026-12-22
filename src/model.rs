@@ -468,14 +468,32 @@ pub struct Body {
     /// The resolved range, as text for the report: addresses and section in a
     /// linked artifact, file and lines in assembly.
     pub place: String,
-    /// The instructions, in address or line order.
+    /// The instructions, in address or line order, one part of the function
+    /// after the other.
     pub insns: Vec<Insn>,
+    /// Where the second and each later part of the function starts in `insns`.
+    /// Compilers move code that rarely runs away from the rest. The
+    /// instruction before one of these places does not run into it.
+    pub parts: Vec<usize>,
     /// Indices where control may arrive from somewhere other than the
     /// instruction before. What the wipe rule knows about register contents
     /// is forgotten at each of them.
     pub join_points: BTreeSet<usize>,
     /// Inline-assembly barrier markers seen in the body (assembly mode only).
     pub barriers: usize,
+}
+
+impl Body {
+    /// The instruction that runs after the one at `idx` when that one does not
+    /// jump, or the number of instructions when it is not part of the body.
+    pub(crate) fn next(&self, idx: usize) -> usize {
+        let next = idx.saturating_add(1);
+        if self.parts.contains(&next) {
+            self.insns.len()
+        } else {
+            next
+        }
+    }
 }
 
 #[cfg(test)]

@@ -361,7 +361,7 @@ fn a_body_that_runs_past_its_end_is_not_a_pass() {
     // `f` has no return, so a call to it runs the division and branch in `g`.
     for (target, f, g) in [
         (X86, "nop", "cmpq $0, %rdi\nje .L1\ndivq %rcx\n.L1:\nretq"),
-        (X86, "testq %rdi, %rdi\njne .Lout", "divq %rcx\nretq"),
+        (X86, "testq %rdi, %rdi\njne out", "divq %rcx\nretq"),
         (ARM, "nop", "udiv x0, x0, x1\nret"),
     ] {
         let asm = format!("{}{}", function("f", f), function("g", g));

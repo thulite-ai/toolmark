@@ -336,7 +336,7 @@ fn symbol(
             escape(check.rule),
             escape(&check.summary)
         );
-        if check.rule == "follow_calls" && !check.observed.is_empty() {
+        if matches!(check.rule, "follow_calls" | "split_code") && !check.observed.is_empty() {
             out.push_str(r#"<ul class="obs-list">"#);
             for line in &check.observed {
                 let _ = write!(out, "<li><code>{}</code></li>", escape(line));
@@ -379,6 +379,15 @@ fn symbol(
         let (count, _) = counts.entry((&insn.mnemonic, class)).or_insert((0usize, i));
         *count = count.saturating_add(1);
 
+        if sym.body.parts.contains(&i) {
+            let columns = 2_usize
+                .saturating_add(usize::from(has_source))
+                .saturating_add(usize::from(has_profile));
+            let _ = write!(
+                listing,
+                r#"<tr class="part"><td colspan="{columns}">Placed elsewhere by the compiler</td></tr>"#
+            );
+        }
         let row_findings = offenders.get(&i);
         if let Some(list) = row_findings {
             let tooltip = list

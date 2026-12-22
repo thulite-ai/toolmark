@@ -5,6 +5,8 @@
 ### Added
 
 - `forbid_symbols` and `require_symbols` read COFF object files (also the `/bigobj` kind), Windows import libraries, Rust libraries for Windows and UEFI, and universal Mach-O files with 64-bit offsets. Every `riscv64` target name is accepted.
+- `toolmark asm` checks a function together with the code that the compiler placed elsewhere. `gcc -O2` moves code that rarely runs to `f.cold`, and LLVM can put each block in a section of its own. A division there used to pass `forbid_division` on `f`. The report gives the place of each part.
+- Functions that the compiler split off and that a checked function calls, such as `f.part.0` and `OUTLINED_FUNCTION_3`, are held to the same constant-time rules (`split_code`). A changed copy such as `f.constprop.0` that no policy entry checks is a warning.
 
 ### Fixed
 
@@ -18,6 +20,9 @@
 - A body whose last reachable instruction runs into the next function, such as `f: nop` followed by `g: divq %rcx`, is now an inspection error. Before, `forbid_division` and `no_branches` passed `f` though a call to it runs the code of `g`. A call as the last instruction still ends a body.
 - `forbid_division` now catches the SVE reversed integer divisions `sdivr` and `udivr`, division and remainder in RISC-V vector code (`vdivu`, `vrem`) and x87 `fprem`. It also catches the routines that divide floating-point numbers in software (`__divdf3`, `fmod`) and integers of any width (`__udivei4`). `no_float_div` catches the floating-point ones.
 - `no_branches` now catches conditional branches in AArch64 assembly from GCC, which writes `beq` where LLVM writes `b.eq`. It also catches the compare-and-branch forms such as `cbeq`, x86-64 `xbegin` and branches with a hint (`jne,pt`), and RISC-V branches that compare with a constant or test one bit (`beqi`, `nds.bbc`).
+- `toolmark asm` reads the code behind a jump table. GCC writes the table into the middle of a function, and everything after it was left out.
+- `toolmark asm` no longer passes a function when it skipped something in it. Bytes from any data directive, macros, `.rept`, `.if`, `.include`, unknown directives, a switch to Intel syntax or to 32-bit code, and a branch to a label that does not exist are inspection errors. So is a function that the program picks among several when it starts.
+- `toolmark asm` reads names in quotes, `/* */` comments over several lines, names given with `.set`, and Apple functions without a leading underscore, such as Objective-C methods.
 - `forbid_symbols` and `require_symbols` on an ELF or Mach-O file now give an inspection error when part of a symbol table cannot be read: a table, entry or name outside the file, or a name with no terminator. Before, the reader cut such a name short or dropped the symbol, and a ban on it could pass. The same now holds for PE files, WebAssembly modules and every member of an archive.
 - `forbid_symbols` no longer passes on an object from a link-time-optimized build that holds compiler bytecode in place of code. The error says to check the linked file.
 - Archives with more than 4,096 members and ELF files with more than 65,279 sections are read to their end. Before, the rest was left out without a word.
