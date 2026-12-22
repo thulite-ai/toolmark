@@ -9,7 +9,11 @@
 - Byte wipe floors now drop every counted byte at an instruction the model does not know. Before, such an instruction only cleared the register it named last, so `maskmovdqu` and `movdir64b` stores through %rdi, `rdpkru` writing %eax and %edx, FEAT_MOPS `setp`/`setm`/`sete` and `ld64b` could leave a floor passing.
 - A body whose last reachable instruction runs into the next function, such as `f: nop` followed by `g: divq %rcx`, is now an inspection error. Before, `forbid_division` and `no_branches` passed `f` though a call to it runs the code of `g`. A call as the last instruction still ends a body.
 - `forbid_division` now catches the SVE reversed integer divisions `sdivr` and `udivr`.
-- `forbid_symbols` and `require_symbols` on an ELF or Mach-O file now give an inspection error when part of a symbol table cannot be read: a table, entry or name outside the file, or a name with no terminator. Before, the reader cut such a name short or dropped the symbol, and a ban on it could pass.
+- `forbid_symbols` and `require_symbols` on an ELF or Mach-O file now give an inspection error when part of a symbol table cannot be read: a table, entry or name outside the file, or a name with no terminator. Before, the reader cut such a name short or dropped the symbol, and a ban on it could pass. The same now holds for PE files, WebAssembly modules and every member of an archive.
+- `forbid_symbols` no longer passes on an object from a link-time-optimized build that holds compiler bytecode in place of code. The error says to check the linked file.
+- Archives with more than 4,096 members and ELF files with more than 65,279 sections are read to their end. Before, the rest was left out without a word.
+- The symbol reader finds PE delay-load imports and the functions that a WebAssembly object file defines.
+- A PE file that imports functions by number, or has no symbol table of its own, is noted in the report, since those functions have no name to match.
 
 ### Changed
 

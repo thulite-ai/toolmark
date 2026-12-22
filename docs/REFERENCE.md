@@ -13,7 +13,7 @@ verification coverage.
 | `shared_library` | `toolmark linked` on ELF non-PIE `ET_DYN` or Mach-O `MH_DYLIB`/`MH_BUNDLE` | Rules held on the symbols present in the linked shared library. | Callers in executables that link against it, or inlined functions. |
 | `static_archive` | `toolmark linked` on `!<arch>` / `!<thin>` `.a` / `.rlib` | Rules held on archive members before final linking. | Final post-LTO executable coverage. |
 | `relocatable_object` | `toolmark linked` on ELF `ET_REL` or Mach-O `MH_OBJECT` `.o` | Rules held on the object file before final linking. | Final post-LTO executable coverage. |
-| `wasm_module` | `toolmark linked` on `.wasm` with symbol-closure rules | `forbid_symbols` / `require_symbols` held across imports, exports, and custom `name` sections. | WebAssembly bytecode disassembly. |
+| `wasm_module` | `toolmark linked` on `.wasm` with symbol-closure rules | `forbid_symbols` / `require_symbols` held across imports, exports, `name` sections, and the symbols of object files. | WebAssembly bytecode disassembly. |
 | `replayed_listing` | `toolmark linked` via a replay disassembler wrapper | Rules held on captured disassembler listings. | Verification of a live binary on disk. |
 
 ## Policy reference (`toolmark.toml`)

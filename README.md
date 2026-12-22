@@ -168,10 +168,11 @@ A reachable path that runs past the last instruction of a body is an
 inspection error for every rule, because the code it runs into was not
 checked. A call as the last instruction is taken to be a call that does not
 return. Wipe floors also fail if a path reaches an undecoded end label or
-uses an unsupported system exit such as `syscall`, `sysretq` or `iretq`. Traps such as `ud2` and `brk` end the path without a return. A body
-still needs a reachable return or tail call. The analysis assumes calls,
-including panic calls, can return. It makes no claim about cleanup on panic,
-trap termination or unwinding.
+uses an unsupported system exit such as `syscall`, `sysretq` or `iretq`.
+Traps such as `ud2` and `brk` end the path without a return. A body still
+needs a reachable return or tail call. The analysis assumes calls, including
+panic calls, can return. It makes no claim about cleanup on panic, trap
+termination or unwinding.
 
 ## Explore a report offline
 

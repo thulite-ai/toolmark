@@ -18,7 +18,7 @@ pub enum BinaryKind {
     Pe,
     /// WebAssembly binary module.
     Wasm,
-    /// Unix `ar` static archive of ELF/Mach-O/COFF members.
+    /// Unix `ar` static archive.
     Archive,
 }
 
@@ -77,27 +77,58 @@ pub struct BinarySymbols {
 /// (for example, a captured text listing for a replay test).
 #[must_use]
 pub fn parse(bytes: &[u8]) -> Option<BinarySymbols> {
-    parse_checked(bytes, &mut Vec::new())
+    parse_checked(bytes, &mut Gaps::default())
 }
 
-/// [`parse`], and also lists every part of an ELF or Mach-O symbol table
-/// that could not be read: a table, entry or name outside the file, or a
-/// name with no terminator. Each one can hide a symbol.
-pub(crate) fn parse_checked(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
+/// What [`parse_checked`] could not tell about a file's symbols.
+#[derive(Debug, Default)]
+pub(crate) struct Gaps {
+    /// Parts of the file that could not be read, such as a table, entry or
+    /// name outside the file. Each one can hide a symbol.
+    pub unread: Vec<String>,
+    /// How many more there were after the first [`Gaps::SHOWN`].
+    pub more: usize,
+    /// Symbols a whole file leaves without a name, such as the internal
+    /// functions of a stripped module.
+    pub unnamed: Vec<String>,
+}
+
+impl Gaps {
+    /// A damaged file can have one bad name per symbol.
+    const SHOWN: usize = 20;
+
+    fn skipped(&mut self, part: String) {
+        if self.unread.len() < Self::SHOWN {
+            self.unread.push(part);
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
+    }
+
+    /// Every member of an archive can have the same note.
+    fn nameless(&mut self, note: String) {
+        if !self.unnamed.contains(&note) {
+            self.unnamed.push(note);
+        }
+    }
+}
+
+/// [`parse`], and also lists what could not be read.
+pub(crate) fn parse_checked(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     if bytes.starts_with(b"!<arch>\n") {
-        return parse_archive(bytes, problems);
+        return Some(parse_archive(bytes, gaps));
     }
     if bytes.starts_with(b"\x7fELF") {
-        return parse_elf(bytes, problems);
+        return parse_elf(bytes, gaps);
     }
-    if bytes.starts_with(b"\0asm\x01\0\0\0") {
-        return parse_wasm(bytes);
+    if let Some(sections) = bytes.strip_prefix(b"\0asm\x01\0\0\0") {
+        return Some(parse_wasm(sections, gaps));
     }
     if is_macho_magic(bytes) {
-        return parse_macho(bytes, problems);
+        return parse_macho(bytes, gaps);
     }
     if bytes.starts_with(b"MZ") {
-        return parse_pe(bytes);
+        return parse_pe(bytes, gaps);
     }
     None
 }
@@ -159,7 +190,28 @@ fn read_cstr(table: &[u8], offset: usize) -> Option<String> {
     Some(String::from_utf8_lossy(slice).into_owned())
 }
 
-fn parse_archive(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
+/// A member name from an `ar` header: short, GNU long (`/123`, an offset in
+/// the `//` member) or BSD long (`#1/20`, the first bytes of the member).
+/// Returns the name and the member's own content.
+fn archive_member<'a>(field: &str, long_names: &[u8], member: &'a [u8]) -> (String, &'a [u8]) {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    if let Some(len) = field.strip_prefix("#1/").and_then(|n| n.parse().ok())
+        && let Some((name, content)) = member.split_at_checked(len)
+    {
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        return (text(name.get(..end).unwrap_or(name)), content);
+    }
+    if let Some(at) = field.strip_prefix('/').and_then(|n| n.parse().ok())
+        && let Some(rest) = long_names.get(at..)
+    {
+        let name = rest.split(|&b| b == b'\n' || b == 0).next().unwrap_or(rest);
+        return (text(name.strip_suffix(b"/").unwrap_or(name)), member);
+    }
+    let short = field.strip_suffix('/').filter(|name| !name.is_empty());
+    (short.unwrap_or(field).to_owned(), member)
+}
+
+fn parse_archive(bytes: &[u8], gaps: &mut Gaps) -> BinarySymbols {
     let mut pos = 8_usize; // after "!<arch>\n"
     let mut symbols = Vec::new();
     let mut arch = None;
@@ -167,50 +219,66 @@ fn parse_archive(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbo
     let mut members = 0_usize;
     let mut elf_has_symtab = false;
     let mut elf_has_dynsym = false;
+    let mut long_names: &[u8] = &[];
 
-    while let Some(header) = bytes.get(pos..pos.saturating_add(60)) {
-        if header.get(58..60) != Some(b"`\n".as_slice()) {
+    while pos < bytes.len() {
+        let header = bytes
+            .get(pos..pos.saturating_add(60))
+            .filter(|header| header.ends_with(b"`\n"));
+        let field = |range: std::ops::Range<usize>| {
+            let raw = header.and_then(|header| header.get(range)).unwrap_or(&[]);
+            String::from_utf8_lossy(raw).trim().to_owned()
+        };
+        let Ok(size) = field(48..58).parse::<usize>() else {
+            gaps.skipped(format!(
+                "archive member header at offset {pos} is not readable"
+            ));
             break;
+        };
+        let start = pos.saturating_add(60);
+        let end = start.saturating_add(size);
+        let (name, Some(member)) = (field(0..16), bytes.get(start..end)) else {
+            gaps.skipped(format!(
+                "archive member at offset {pos} has {size} bytes and runs past the end of the file"
+            ));
+            break;
+        };
+        pos = end.saturating_add(size % 2);
+        if name == "//" {
+            long_names = member;
         }
-        let name_field = std::str::from_utf8(header.get(0..16)?).ok()?.trim();
-        let size_str = std::str::from_utf8(header.get(48..58)?).ok()?.trim();
-        let size = size_str.parse::<usize>().ok()?;
-        let data_start = pos.checked_add(60)?;
-        let data_end = data_start.checked_add(size)?;
-        let member = bytes.get(data_start..data_end)?;
-
-        // Skip archive symbol index (`/` or `//` or `__.SYMDEF*`).
-        let is_index = name_field == "/"
-            || name_field == "//"
-            || name_field.starts_with("/ ")
-            || name_field.starts_with("__.SYMDEF");
-        if !is_index {
-            // BSD long names `#1/<len>` prefix the member payload with `<len>` bytes of name.
-            let payload = if let Some(rest) = name_field.strip_prefix("#1/")
-                && let Ok(name_len) = rest.trim().parse::<usize>()
+        let (name, content) = archive_member(&name, long_names, member);
+        // Symbol indexes and name tables: `/`, `//`, `/SYM64/`, `/<...>/`
+        // and `__.SYMDEF`. `rustc` stores its metadata as `lib.rmeta`, on some
+        // targets outside any object file.
+        let is_index = matches!(name.as_str(), "/" | "//" | "/SYM64")
+            || name.starts_with("/<")
+            || name.starts_with("__.SYMDEF");
+        if is_index || (name == "lib.rmeta" && content.starts_with(b"rust")) {
+            continue;
+        }
+        let Some(parsed) = parse_checked(content, gaps) else {
+            let what = if content.starts_with(b"BC\xc0\xde")
+                || content.starts_with(b"\xde\xc0\x17\x0b")
             {
-                member.get(name_len..).unwrap_or(member)
+                "LLVM bitcode from a build with link-time optimization, which has no symbol table"
             } else {
-                member
+                "not an object file this reader knows"
             };
-            if let Some(parsed) = parse_checked(payload, problems) {
-                members = members.saturating_add(1);
-                if arch.is_none() {
-                    arch = parsed.arch;
-                    name_format = parsed.name_format;
-                }
-                elf_has_symtab |= parsed.elf_has_symtab;
-                elf_has_dynsym |= parsed.elf_has_dynsym;
-                symbols.extend(parsed.symbols);
-            }
+            gaps.skipped(format!("archive member `{name}` is {what}"));
+            continue;
+        };
+        members = members.saturating_add(1);
+        if arch.is_none() {
+            arch = parsed.arch;
+            name_format = parsed.name_format;
         }
-        pos = data_end.saturating_add(size % 2);
-        if members >= 4096 {
-            break;
-        }
+        elf_has_symtab |= parsed.elf_has_symtab;
+        elf_has_dynsym |= parsed.elf_has_dynsym;
+        symbols.extend(parsed.symbols);
     }
 
-    Some(BinarySymbols {
+    BinarySymbols {
         kind: BinaryKind::Archive,
         input_kind: InputKind::StaticArchive,
         format_label: format!("ar static archive ({members} object member(s))"),
@@ -219,14 +287,14 @@ fn parse_archive(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbo
         elf_has_symtab,
         elf_has_dynsym,
         symbols,
-    })
+    }
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "ELF32 and ELF64 section header and symbol table parsing share one layout pass"
 )]
-fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
+fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const SHT_SYMTAB: u32 = 2;
     const SHT_DYNSYM: u32 = 11;
     const STT_SECTION: u8 = 3;
@@ -284,15 +352,26 @@ fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> 
         }
     };
 
+    // A file with 65,280 sections or more has 0 here and keeps the count in
+    // the size field of section 0.
+    let shnum = match shnum {
+        0 if shoff > 0 => sh_entry_range(0).map_or(1, |(_, _, count, _, _)| count),
+        _ => shnum,
+    };
+
     let mut symbols = Vec::new();
     let mut elf_has_symtab = false;
     let mut elf_has_dynsym = false;
 
-    if shoff > 0 && sh_stride > 0 {
-        for idx in 0..shnum.min(65536) {
+    if shoff > 0 && sh_stride < if is_64 { 64 } else { 40 } {
+        gaps.skipped(format!(
+            "ELF section headers of {sh_stride} bytes are too short"
+        ));
+    } else if shoff > 0 {
+        for idx in 0..shnum {
             let Some((sec_kind, sec_offset, sec_size, sec_link, entry_len)) = sh_entry_range(idx)
             else {
-                problems.push(format!(
+                gaps.skipped(format!(
                     "ELF section header {idx} of {shnum} lies outside the file"
                 ));
                 break;
@@ -319,7 +398,7 @@ fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> 
             let Some(strtab) = sh_entry_range(sec_link).and_then(|(_, str_off, str_size, _, _)| {
                 bytes.get(str_off..str_off.checked_add(str_size)?)
             }) else {
-                problems.push(format!(
+                gaps.skipped(format!(
                     "ELF {section_tag}: its string table (section {sec_link}) lies outside the file"
                 ));
                 continue;
@@ -328,7 +407,7 @@ fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> 
                 .checked_add(sec_size)
                 .and_then(|end| bytes.get(sec_offset..end))
             else {
-                problems.push(format!(
+                gaps.skipped(format!(
                     "ELF {section_tag}: {sec_size} bytes at offset {sec_offset} lie outside the file"
                 ));
                 continue;
@@ -372,12 +451,18 @@ fn parse_elf(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> 
                     Ok(Some(name)) => name,
                     Ok(None) => continue,
                     Err(()) => {
-                        problems.push(format!(
+                        gaps.skipped(format!(
                             "ELF {section_tag}: symbol {sym_i} has a name outside its string table or with no terminator"
                         ));
                         continue;
                     }
                 };
+                if name == "__gnu_lto_slim" {
+                    gaps.skipped(
+                        "a GCC object built with -flto holds compiler bytecode in place of code and symbols (check the linked file, or build with -ffat-lto-objects)"
+                            .to_owned(),
+                    );
+                }
                 // Skip Arm/AArch64/RV mapping markers ($x, $d, $a, $t).
                 if name.starts_with('$') {
                     continue;
@@ -425,7 +510,7 @@ fn is_macho_magic(bytes: &[u8]) -> bool {
     )
 }
 
-fn parse_macho(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
+fn parse_macho(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     let magic = bytes.get(0..4)?;
     if magic == [0xca, 0xfe, 0xba, 0xbe] {
         // Fat / universal Mach-O (32-bit offsets).
@@ -435,7 +520,7 @@ fn parse_macho(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols
         }
         let mut combined: Option<BinarySymbols> = None;
         if nfat > 32 {
-            problems.push(format!(
+            gaps.skipped(format!(
                 "Mach-O universal file lists {nfat} slices; only the first 32 were read"
             ));
         }
@@ -444,9 +529,9 @@ fn parse_macho(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols
             let off = usize::try_from(read_u32(bytes, entry.checked_add(8)?, false)?).ok()?;
             let size = usize::try_from(read_u32(bytes, entry.checked_add(12)?, false)?).ok()?;
             let slice = bytes.get(off..off.checked_add(size)?)?;
-            let parsed = parse_macho_64(slice, problems);
+            let parsed = parse_macho_64(slice, gaps);
             if parsed.is_none() {
-                problems.push(format!(
+                gaps.skipped(format!(
                     "Mach-O universal slice {idx} is not a readable 64-bit Mach-O file"
                 ));
             }
@@ -460,14 +545,14 @@ fn parse_macho(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols
         }
         return combined;
     }
-    parse_macho_64(bytes, problems)
+    parse_macho_64(bytes, gaps)
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "load commands and the symbol table read best in one pass"
 )]
-fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymbols> {
+fn parse_macho_64(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     const LC_SYMTAB: u32 = 0x2;
     const N_STAB: u8 = 0xe0;
     const N_TYPE: u8 = 0x0e;
@@ -488,9 +573,9 @@ fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymb
 
     let mut symbols = Vec::new();
     let mut off = 32_usize; // sizeof(mach_header_64)
-    for idx in 0..ncmds.min(4096) {
+    for idx in 0..ncmds {
         let Some(cmd) = read_u32(bytes, off, le) else {
-            problems.push(format!(
+            gaps.skipped(format!(
                 "Mach-O load command {idx} of {ncmds} lies outside the file"
             ));
             break;
@@ -498,18 +583,22 @@ fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymb
         let Some(cmdsize) =
             read_u32(bytes, off.checked_add(4)?, le).and_then(|v| usize::try_from(v).ok())
         else {
-            problems.push(format!(
+            gaps.skipped(format!(
                 "Mach-O load command {idx} of {ncmds} lies outside the file"
             ));
             break;
         };
         if cmdsize < 8 {
-            problems.push(format!(
+            gaps.skipped(format!(
                 "Mach-O load command {idx} has a size of {cmdsize} bytes"
             ));
             break;
         }
-        if cmd == LC_SYMTAB && cmdsize >= 24 {
+        if cmd == LC_SYMTAB && cmdsize < 24 {
+            gaps.skipped(format!(
+                "Mach-O symbol table command has a size of {cmdsize} bytes"
+            ));
+        } else if cmd == LC_SYMTAB {
             let symoff = usize::try_from(read_u32(bytes, off.checked_add(8)?, le)?).ok()?;
             let nsyms = usize::try_from(read_u32(bytes, off.checked_add(12)?, le)?).ok()?;
             let stroff = usize::try_from(read_u32(bytes, off.checked_add(16)?, le)?).ok()?;
@@ -518,7 +607,7 @@ fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymb
                 .checked_add(strsize)
                 .and_then(|end| bytes.get(stroff..end));
             if strtab.is_none() {
-                problems.push(format!(
+                gaps.skipped(format!(
                     "Mach-O string table ({strsize} bytes at offset {stroff}) lies outside the file"
                 ));
             }
@@ -535,7 +624,7 @@ fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymb
                             ))
                         });
                     let Some((n_strx, n_type)) = entry else {
-                        problems.push(format!(
+                        gaps.skipped(format!(
                             "Mach-O symbol table lists {nsyms} entries and entry {sym_i} lies outside the file"
                         ));
                         break;
@@ -547,7 +636,7 @@ fn parse_macho_64(bytes: &[u8], problems: &mut Vec<String>) -> Option<BinarySymb
                         Ok(Some(name)) => name,
                         Ok(None) => continue,
                         Err(()) => {
-                            problems.push(format!(
+                            gaps.skipped(format!(
                                 "Mach-O symbol {sym_i} has a name outside the string table or with no terminator"
                             ));
                             continue;
@@ -594,24 +683,210 @@ struct PeSection {
     raw_size: u32,
 }
 
-fn rva_to_offset(sections: &[PeSection], rva: u32) -> Option<usize> {
-    for sec in sections {
-        let span = sec.vsize.max(sec.raw_size);
-        if rva >= sec.va && rva < sec.va.saturating_add(span) {
-            let delta = rva.checked_sub(sec.va)?;
-            if delta < sec.raw_size {
-                return usize::try_from(sec.raw_ptr.checked_add(delta)?).ok();
-            }
-        }
-    }
-    None
+/// The parts of a PE file that name symbols.
+struct Pe<'a> {
+    bytes: &'a [u8],
+    sections: Vec<PeSection>,
+    /// PE32+ has 8-byte import entries, PE32 has 4-byte entries.
+    wide: bool,
+    symbols: Vec<BinarySymbol>,
+    /// Imports that give a number and no name.
+    by_ordinal: usize,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "PE export, import, and COFF symbol tables share the same section map"
-)]
-fn parse_pe(bytes: &[u8]) -> Option<BinarySymbols> {
+impl<'a> Pe<'a> {
+    fn offset(&self, rva: u32) -> Option<usize> {
+        self.sections.iter().find_map(|sec| {
+            let delta = rva.checked_sub(sec.va)?;
+            if delta >= sec.raw_size || delta >= sec.vsize.max(sec.raw_size) {
+                return None;
+            }
+            usize::try_from(sec.raw_ptr.checked_add(delta)?).ok()
+        })
+    }
+
+    fn u32_at(&self, at: usize, field: usize) -> Option<u32> {
+        read_u32(self.bytes, at.checked_add(field)?, true)
+    }
+
+    /// The name at `rva`, or `None` when it is empty or outside the file.
+    fn name(&self, rva: u32) -> Option<String> {
+        read_name(self.bytes, self.offset(rva)?).ok().flatten()
+    }
+
+    fn read_exports(&mut self, rva: u32, gaps: &mut Gaps) -> Option<()> {
+        let table = self.offset(rva)?;
+        let count = usize::try_from(self.u32_at(table, 24)?).ok()?;
+        if count == 0 {
+            return Some(());
+        }
+        let start = self.offset(self.u32_at(table, 32)?)?;
+        let end = start.checked_add(count.checked_mul(4)?)?;
+        let names: &'a [u8] = self.bytes.get(start..end)?;
+        for (idx, entry) in names.chunks_exact(4).enumerate() {
+            let name = read_u32(entry, 0, true).and_then(|rva| self.name(rva));
+            let Some(name) = name else {
+                gaps.skipped(format!("PE export {idx} of {count} has no readable name"));
+                continue;
+            };
+            self.symbols.push(BinarySymbol {
+                name,
+                module: None,
+                section: "export".to_owned(),
+                defined: true,
+            });
+        }
+        Some(())
+    }
+
+    /// The import descriptors at `rva`. Delay-loaded imports have their own
+    /// table with longer descriptors. Either ends at one with no DLL name. The
+    /// loader also stops at one with no address table, but its names are read.
+    fn read_imports(&mut self, rva: u32, delayed: bool, gaps: &mut Gaps) -> Option<()> {
+        let mut at = self.offset(rva)?;
+        loop {
+            let (dll_rva, names, addresses, len) = if delayed {
+                // Bit 0 says the fields are relative to the image, as every
+                // linker since Visual C++ 7 writes them.
+                if self.u32_at(at, 4)? != 0 && self.u32_at(at, 0)? & 1 == 0 {
+                    return None;
+                }
+                (
+                    self.u32_at(at, 4)?,
+                    self.u32_at(at, 16)?,
+                    self.u32_at(at, 12)?,
+                    32,
+                )
+            } else {
+                (
+                    self.u32_at(at, 12)?,
+                    self.u32_at(at, 0)?,
+                    self.u32_at(at, 16)?,
+                    20,
+                )
+            };
+            if dll_rva == 0 {
+                return Some(());
+            }
+            let dll = self.name(dll_rva);
+            let entries = if names != 0 { names } else { addresses };
+            if entries != 0
+                && self
+                    .read_import_names(entries, dll.as_deref(), gaps)
+                    .is_none()
+            {
+                let dll = dll.as_deref().unwrap_or("a DLL with no readable name");
+                gaps.skipped(format!(
+                    "PE import list of {dll} is not readable to its end"
+                ));
+            }
+            at = at.checked_add(len)?;
+        }
+    }
+
+    fn read_import_names(&mut self, rva: u32, dll: Option<&str>, gaps: &mut Gaps) -> Option<()> {
+        let mut at = self.offset(rva)?;
+        loop {
+            let (entry, ordinal) = if self.wide {
+                let entry = read_u64(self.bytes, at, true)?;
+                (entry & 0x7fff_ffff, entry >> 63 == 1)
+            } else {
+                let entry = u64::from(read_u32(self.bytes, at, true)?);
+                (entry & 0x7fff_ffff, entry >> 31 == 1)
+            };
+            at = at.checked_add(if self.wide { 8 } else { 4 })?;
+            if ordinal {
+                self.by_ordinal = self.by_ordinal.saturating_add(1);
+                continue;
+            }
+            if entry == 0 {
+                return Some(());
+            }
+            // Two bytes of hint come before the name.
+            let name = u32::try_from(entry)
+                .ok()
+                .and_then(|rva| self.name(rva.checked_add(2)?));
+            let Some(name) = name else {
+                let dll = dll.unwrap_or("a DLL with no readable name");
+                gaps.skipped(format!("PE import from {dll} has no readable name"));
+                continue;
+            };
+            self.symbols.push(BinarySymbol {
+                name,
+                module: dll.map(str::to_owned),
+                section: "*UND*".to_owned(),
+                defined: false,
+            });
+        }
+    }
+
+    /// The optional COFF symbol table, which MinGW linkers write.
+    fn read_coff(&mut self, table: usize, count: usize, gaps: &mut Gaps) -> Option<()> {
+        let strings = table.checked_add(count.checked_mul(18)?)?;
+        let mut idx = 0_usize;
+        while idx < count {
+            let at = table.checked_add(idx.checked_mul(18)?)?;
+            let rec = self.bytes.get(at..at.checked_add(18)?)?;
+            let aux = usize::from(*rec.get(17)?);
+            let section = read_u16(rec, 12, true)?;
+            let name = if read_u32(rec, 0, true)? == 0 {
+                usize::try_from(read_u32(rec, 4, true)?)
+                    .ok()
+                    .and_then(|at| read_name(self.bytes, strings.checked_add(at)?).ok())
+            } else {
+                Some(read_cstr(rec.get(..8)?, 0))
+            };
+            // Absolute (0xffff) and debug (0xfffe) entries name no code, and
+            // names that start with a dot are sections.
+            if name.is_none() {
+                gaps.skipped(format!("COFF symbol {idx} of {count} has no readable name"));
+            }
+            if section < 0xfffe
+                && let Some(name) = name.flatten()
+                && !name.starts_with('.')
+            {
+                let defined = section > 0;
+                self.symbols.push(BinarySymbol {
+                    name,
+                    module: None,
+                    section: if defined { "coff" } else { "*UND*" }.to_owned(),
+                    defined,
+                });
+            }
+            idx = idx.checked_add(1)?.checked_add(aux)?;
+        }
+        Some(())
+    }
+}
+
+fn pe_sections(bytes: &[u8], table: usize, count: usize) -> Option<Vec<PeSection>> {
+    (0..count)
+        .map(|idx| {
+            let at = table.checked_add(idx.checked_mul(40)?)?;
+            Some(PeSection {
+                vsize: read_u32(bytes, at.checked_add(8)?, true)?,
+                va: read_u32(bytes, at.checked_add(12)?, true)?,
+                raw_size: read_u32(bytes, at.checked_add(16)?, true)?,
+                raw_ptr: read_u32(bytes, at.checked_add(20)?, true)?,
+            })
+        })
+        .collect()
+}
+
+/// Whether the optional header is PE32+, and the address of each data
+/// directory in it.
+fn pe_directories(header: &[u8]) -> Option<(bool, Vec<u32>)> {
+    let (wide, start) = match read_u16(header, 0, true)? {
+        0x20b => (true, 112_usize),
+        0x10b => (false, 96),
+        _ => return None,
+    };
+    let count = usize::try_from(read_u32(header, start.checked_sub(4)?, true)?).ok()?;
+    let entries = header.get(start..)?.chunks_exact(8).take(count);
+    Some((wide, entries.filter_map(|e| read_u32(e, 0, true)).collect()))
+}
+
+fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     let pe_off = usize::try_from(read_u32(bytes, 0x3c, true)?).ok()?;
     if bytes.get(pe_off..pe_off.checked_add(4)?) != Some(b"PE\0\0".as_slice()) {
         return None;
@@ -633,190 +908,49 @@ fn parse_pe(bytes: &[u8]) -> Option<BinarySymbols> {
     let opt_off = coff.checked_add(20)?;
     let sec_off = opt_off.checked_add(opt_size)?;
 
-    let mut sections = Vec::with_capacity(num_sections.min(256));
-    for idx in 0..num_sections.min(256) {
-        let pos = sec_off.checked_add(idx.checked_mul(40)?)?;
-        let vsize = read_u32(bytes, pos.checked_add(8)?, true)?;
-        let va = read_u32(bytes, pos.checked_add(12)?, true)?;
-        let raw_size = read_u32(bytes, pos.checked_add(16)?, true)?;
-        let raw_ptr = read_u32(bytes, pos.checked_add(20)?, true)?;
-        sections.push(PeSection {
-            va,
-            vsize,
-            raw_ptr,
-            raw_size,
-        });
-    }
+    let sections = pe_sections(bytes, sec_off, num_sections)?;
+    let (wide, directories) = pe_directories(bytes.get(opt_off..sec_off)?)?;
+    let directory = |idx: usize| directories.get(idx).copied().filter(|rva| *rva != 0);
 
-    let mut symbols = Vec::new();
-
-    // 1. PE Optional Header data directories (exports + imports).
-    if opt_size >= 2
-        && let Some(magic) = read_u16(bytes, opt_off, true)
-        && matches!(magic, 0x10b | 0x20b)
+    let mut pe = Pe {
+        bytes,
+        sections,
+        wide,
+        symbols: Vec::new(),
+        by_ordinal: 0,
+    };
+    if let Some(rva) = directory(0)
+        && pe.read_exports(rva, gaps).is_none()
     {
-        let pe32_plus = magic == 0x20b;
-        let dd_rel = if pe32_plus { 112_usize } else { 96_usize };
-        let dd_count_rel = dd_rel.saturating_sub(4);
-        let num_dd = read_u32(bytes, opt_off.saturating_add(dd_count_rel), true).unwrap_or(0);
-        let dd_off = opt_off.saturating_add(dd_rel);
-
-        // Export table (DataDirectory[0])
-        if num_dd >= 1
-            && opt_size >= dd_rel.saturating_add(8)
-            && let (Some(exp_rva), Some(exp_size)) = (
-                read_u32(bytes, dd_off, true),
-                read_u32(bytes, dd_off.saturating_add(4), true),
-            )
-            && exp_rva != 0
-            && exp_size >= 40
-            && let Some(exp_off) = rva_to_offset(&sections, exp_rva)
-            && let (Some(num_names), Some(names_rva)) = (
-                read_u32(bytes, exp_off.saturating_add(24), true),
-                read_u32(bytes, exp_off.saturating_add(32), true),
-            )
-            && let Some(names_off) = rva_to_offset(&sections, names_rva)
+        gaps.skipped("PE export table lies outside the file".to_owned());
+    }
+    for (idx, delayed) in [(1, false), (13, true)] {
+        if let Some(rva) = directory(idx)
+            && pe.read_imports(rva, delayed, gaps).is_none()
         {
-            for i in 0..usize::try_from(num_names).unwrap_or(0).min(65536) {
-                let Some(ptr_pos) = i.checked_mul(4).and_then(|d| names_off.checked_add(d)) else {
-                    break;
-                };
-                let Some(name_rva) = read_u32(bytes, ptr_pos, true) else {
-                    break;
-                };
-                if let Some(name_off) = rva_to_offset(&sections, name_rva)
-                    && let Some(name) = read_cstr(bytes, name_off)
-                {
-                    symbols.push(BinarySymbol {
-                        name,
-                        module: None,
-                        section: "export".to_owned(),
-                        defined: true,
-                    });
-                }
-            }
-        }
-
-        // Import table (DataDirectory[1])
-        if num_dd >= 2
-            && opt_size >= dd_rel.saturating_add(16)
-            && let (Some(imp_rva), Some(imp_size)) = (
-                read_u32(bytes, dd_off.saturating_add(8), true),
-                read_u32(bytes, dd_off.saturating_add(12), true),
-            )
-            && imp_rva != 0
-            && imp_size >= 20
-            && let Some(imp_off) = rva_to_offset(&sections, imp_rva)
-        {
-            for d in 0..4096_usize {
-                let Some(desc) = d.checked_mul(20).and_then(|x| imp_off.checked_add(x)) else {
-                    break;
-                };
-                let (Some(orig_ft), Some(name_rva), Some(ft)) = (
-                    read_u32(bytes, desc, true),
-                    read_u32(bytes, desc.saturating_add(12), true),
-                    read_u32(bytes, desc.saturating_add(16), true),
-                ) else {
-                    break;
-                };
-                if orig_ft == 0 && name_rva == 0 && ft == 0 {
-                    break;
-                }
-                let dll = rva_to_offset(&sections, name_rva).and_then(|o| read_cstr(bytes, o));
-                let thunk_rva = if orig_ft != 0 { orig_ft } else { ft };
-                let Some(thunk_off) = rva_to_offset(&sections, thunk_rva) else {
-                    continue;
-                };
-                let stride = if pe32_plus { 8_usize } else { 4_usize };
-                for t in 0..65536_usize {
-                    let Some(tpos) = t.checked_mul(stride).and_then(|x| thunk_off.checked_add(x))
-                    else {
-                        break;
-                    };
-                    let entry = if pe32_plus {
-                        let Some(v) = read_u64(bytes, tpos, true) else {
-                            break;
-                        };
-                        if v == 0 {
-                            break;
-                        }
-                        if (v & (1_u64 << 63)) != 0 {
-                            continue; // import by ordinal
-                        }
-                        u32::try_from(v & 0x7fff_ffff).ok()
-                    } else {
-                        let Some(v) = read_u32(bytes, tpos, true) else {
-                            break;
-                        };
-                        if v == 0 {
-                            break;
-                        }
-                        if (v & (1_u32 << 31)) != 0 {
-                            continue; // import by ordinal
-                        }
-                        Some(v & 0x7fff_ffff)
-                    };
-                    if let Some(hint_name_rva) = entry
-                        && let Some(hint_off) = rva_to_offset(&sections, hint_name_rva)
-                        && let Some(name) = read_cstr(bytes, hint_off.saturating_add(2))
-                    {
-                        symbols.push(BinarySymbol {
-                            name,
-                            module: dll.clone(),
-                            section: "*UND*".to_owned(),
-                            defined: false,
-                        });
-                    }
-                }
-            }
+            let table = if delayed {
+                "delay-load import"
+            } else {
+                "import"
+            };
+            gaps.skipped(format!("PE {table} table is not readable to its end"));
         }
     }
-
-    // 2. Optional COFF symbol table.
-    if sym_ptr > 0 && num_syms > 0 {
-        let strtab_off = num_syms
-            .checked_mul(18)
-            .and_then(|len| sym_ptr.checked_add(len));
-        let mut idx = 0_usize;
-        while idx < num_syms.min(1_000_000) {
-            let Some(pos) = idx.checked_mul(18).and_then(|d| sym_ptr.checked_add(d)) else {
-                break;
-            };
-            let Some(rec) = bytes.get(pos..pos.saturating_add(18)) else {
-                break;
-            };
-            let aux = usize::from(*rec.get(17).unwrap_or(&0));
-            let sec_num = read_u16(rec, 12, true).map_or(0_i16, u16::cast_signed);
-            let name = if read_u32(rec, 0, true) == Some(0) {
-                read_u32(rec, 4, true)
-                    .and_then(|o| usize::try_from(o).ok())
-                    .and_then(|o| {
-                        strtab_off.and_then(|base| read_cstr(bytes, base.checked_add(o)?))
-                    })
-            } else {
-                let raw = rec.get(0..8).unwrap_or(&[]);
-                let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                let slice = raw.get(..end).unwrap_or(&[]);
-                (!slice.is_empty()).then(|| String::from_utf8_lossy(slice).into_owned())
-            };
-            if let Some(name) = name
-                && !name.starts_with('.')
-                && sec_num >= 0
-            {
-                let defined = sec_num > 0;
-                symbols.push(BinarySymbol {
-                    name,
-                    module: None,
-                    section: if defined {
-                        "coff".to_owned()
-                    } else {
-                        "*UND*".to_owned()
-                    },
-                    defined,
-                });
-            }
-            idx = idx.saturating_add(1).saturating_add(aux);
-        }
+    if sym_ptr == 0 || num_syms == 0 {
+        gaps.nameless(
+            "PE has no COFF symbol table; symbol closure audited exports and imports only and does not cover internal functions"
+                .to_owned(),
+        );
+    } else if pe.read_coff(sym_ptr, num_syms, gaps).is_none() {
+        gaps.skipped(format!(
+            "COFF symbol table of {num_syms} entries runs past the end of the file"
+        ));
+    }
+    if pe.by_ordinal > 0 {
+        gaps.nameless(format!(
+            "PE imports {} function(s) by number; they have no name to match against a pattern",
+            pe.by_ordinal
+        ));
     }
 
     let is_dll = (characteristics & 0x2000) != 0;
@@ -839,183 +973,254 @@ fn parse_pe(bytes: &[u8]) -> Option<BinarySymbols> {
         name_format: Format::Elf,
         elf_has_symtab: false,
         elf_has_dynsym: false,
-        symbols,
+        symbols: pe.symbols,
     })
 }
 
-fn read_uleb128(bytes: &[u8], pos: &mut usize) -> Option<u32> {
-    let mut result = 0_u32;
-    let mut shift = 0_u32;
-    for _ in 0..5 {
-        let byte = *bytes.get(*pos)?;
-        *pos = pos.checked_add(1)?;
-        result |= u32::from(byte & 0x7f).checked_shl(shift)?;
-        if (byte & 0x80) == 0 {
-            return Some(result);
+/// Reads the fields of a WebAssembly section in order.
+struct Wasm<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Wasm<'a> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&first, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(first)
+    }
+
+    fn take(&mut self, len: u32) -> Option<&'a [u8]> {
+        let (taken, rest) = self.rest.split_at_checked(usize::try_from(len).ok()?)?;
+        self.rest = rest;
+        Some(taken)
+    }
+
+    /// Steps over one LEB128 number of up to 64 bits.
+    fn skip_number(&mut self) -> Option<()> {
+        for _ in 0..10 {
+            if self.byte()? & 0x80 == 0 {
+                return Some(());
+            }
         }
-        shift = shift.saturating_add(7);
+        None
     }
-    None
+
+    fn number(&mut self) -> Option<u32> {
+        let mut value = 0_u32;
+        for shift in [0, 7, 14, 21, 28] {
+            let byte = self.byte()?;
+            value |= u32::from(byte & 0x7f).checked_shl(shift)?;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn name(&mut self) -> Option<String> {
+        let len = self.number()?;
+        Some(String::from_utf8_lossy(self.take(len)?).into_owned())
+    }
+
+    /// A value type is one byte, or a reference with its own heap type.
+    fn skip_value_type(&mut self) -> Option<()> {
+        match self.byte()? {
+            0x63 | 0x64 => self.skip_number(),
+            0x65 | 0x80.. => None,
+            _ => Some(()),
+        }
+    }
+
+    /// Limits have a minimum, then a maximum (bit 0) and a page size (bit 3).
+    /// Bits 1 and 2 say that a memory is shared and has 64-bit addresses.
+    fn skip_limits(&mut self) -> Option<()> {
+        let flags = self.byte()?;
+        if flags & 0xf0 != 0 {
+            return None;
+        }
+        self.skip_number()?;
+        for bit in [0x01, 0x08] {
+            if flags & bit != 0 {
+                self.skip_number()?;
+            }
+        }
+        Some(())
+    }
+
+    fn import(&mut self) -> Option<BinarySymbol> {
+        let (module, name) = (self.name()?, self.name()?);
+        match self.byte()? {
+            0 => self.skip_number()?, // function type
+            1 => {
+                self.skip_value_type()?;
+                self.skip_limits()?;
+            }
+            2 => self.skip_limits()?,
+            3 => {
+                self.skip_value_type()?;
+                self.byte()?; // mutability
+            }
+            4 => {
+                self.byte()?; // tag attribute
+                self.skip_number()?;
+            }
+            _ => return None,
+        }
+        Some(BinarySymbol {
+            name,
+            module: Some(module),
+            section: "import".to_owned(),
+            defined: false,
+        })
+    }
+
+    fn export(&mut self) -> Option<BinarySymbol> {
+        let name = self.name()?;
+        self.byte()?; // kind
+        self.skip_number()?;
+        Some(wasm_defined(name, "export"))
+    }
+
+    fn function_name(&mut self) -> Option<BinarySymbol> {
+        self.skip_number()?; // function index
+        Some(wasm_defined(self.name()?, "name"))
+    }
+
+    /// An entry of the symbol table in an object file's `linking` section.
+    /// Some have no name of their own: an undefined symbol takes the name of
+    /// its import, and a section has none.
+    fn linking_symbol(&mut self, symbols: &mut Vec<BinarySymbol>) -> Option<()> {
+        const UNDEFINED: u32 = 0x10;
+        const EXPLICIT_NAME: u32 = 0x40;
+        let kind = self.byte()?;
+        let flags = self.number()?;
+        let defined = flags & UNDEFINED == 0;
+        let name = match kind {
+            // function, global, tag, table
+            0 | 2 | 4 | 5 => {
+                self.skip_number()?;
+                (defined || flags & EXPLICIT_NAME != 0).then(|| self.name())
+            }
+            // data: the segment, offset and size follow the name
+            1 => {
+                let name = self.name();
+                if defined {
+                    for _ in 0..3 {
+                        self.skip_number()?;
+                    }
+                }
+                Some(name)
+            }
+            // section
+            3 => {
+                self.skip_number()?;
+                None
+            }
+            _ => return None,
+        };
+        if let Some(name) = name {
+            symbols.push(BinarySymbol {
+                defined,
+                ..wasm_defined(name?, "linking")
+            });
+        }
+        Some(())
+    }
 }
 
-fn read_wasm_name(bytes: &[u8], pos: &mut usize) -> Option<String> {
-    let len = usize::try_from(read_uleb128(bytes, pos)?).ok()?;
-    let end = pos.checked_add(len)?;
-    let slice = bytes.get(*pos..end)?;
-    *pos = end;
-    Some(String::from_utf8_lossy(slice).into_owned())
+fn wasm_defined(name: String, section: &str) -> BinarySymbol {
+    BinarySymbol {
+        name,
+        module: None,
+        section: section.to_owned(),
+        defined: true,
+    }
 }
 
-fn skip_wasm_limits(bytes: &[u8], pos: &mut usize) -> Option<()> {
-    let flags = *bytes.get(*pos)?;
-    *pos = pos.checked_add(1)?;
-    let _ = read_uleb128(bytes, pos)?;
-    if (flags & 0x01) != 0 {
-        let _ = read_uleb128(bytes, pos)?;
+/// Reads a counted list of entries, and says so when one is not readable.
+fn wasm_entries<'a>(
+    mut section: Wasm<'a>,
+    what: &str,
+    gaps: &mut Gaps,
+    mut read: impl FnMut(&mut Wasm<'a>) -> Option<()>,
+) {
+    let Some(count) = section.number() else {
+        gaps.skipped(format!("WebAssembly {what} list has no readable length"));
+        return;
+    };
+    for idx in 0..count {
+        if read(&mut section).is_none() {
+            gaps.skipped(format!(
+                "WebAssembly {what} {idx} of {count} is not readable"
+            ));
+            return;
+        }
     }
-    Some(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "WebAssembly import, export, and custom name sections are walked in one linear scan"
-)]
-fn parse_wasm(bytes: &[u8]) -> Option<BinarySymbols> {
-    if !bytes.starts_with(b"\0asm\x01\0\0\0") {
-        return None;
-    }
-    let mut pos = 8_usize;
+/// Reads the sections that follow the header of a WebAssembly module.
+fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
     let mut symbols = Vec::new();
-
-    while pos < bytes.len() {
-        let sec_id = *bytes.get(pos)?;
-        pos = pos.checked_add(1)?;
-        let sec_len = usize::try_from(read_uleb128(bytes, &mut pos)?).ok()?;
-        let sec_end = pos.checked_add(sec_len)?;
-        let payload = bytes.get(pos..sec_end)?;
-        pos = sec_end;
-
-        match sec_id {
-            // Import section
-            2 => {
-                let mut cur = 0_usize;
-                if let Some(count) = read_uleb128(payload, &mut cur) {
-                    for _ in 0..count {
-                        let (Some(module), Some(field), Some(&kind)) = (
-                            read_wasm_name(payload, &mut cur),
-                            read_wasm_name(payload, &mut cur),
-                            payload.get(cur),
-                        ) else {
-                            break;
-                        };
-                        cur = cur.saturating_add(1);
-                        let ok = match kind {
-                            // func typeidx
-                            0x00 => read_uleb128(payload, &mut cur).is_some(),
-                            // table: reftype + limits
-                            0x01 => {
-                                cur = cur.saturating_add(1);
-                                skip_wasm_limits(payload, &mut cur).is_some()
-                            }
-                            // memory: limits
-                            0x02 => skip_wasm_limits(payload, &mut cur).is_some(),
-                            // global: valtype + mutability
-                            0x03 => {
-                                cur = cur.saturating_add(2);
-                                cur <= payload.len()
-                            }
-                            // tag: attr + typeidx
-                            0x04 => {
-                                cur = cur.saturating_add(1);
-                                read_uleb128(payload, &mut cur).is_some()
-                            }
-                            _ => false,
-                        };
-                        if !ok {
-                            break;
-                        }
-                        symbols.push(BinarySymbol {
-                            name: field,
-                            module: Some(module),
-                            section: "import".to_owned(),
-                            defined: false,
-                        });
-                    }
-                }
-            }
-            // Export section
-            7 => {
-                let mut cur = 0_usize;
-                if let Some(count) = read_uleb128(payload, &mut cur) {
-                    for _ in 0..count {
-                        let Some(name) = read_wasm_name(payload, &mut cur) else {
-                            break;
-                        };
-                        if payload.get(cur).is_none() {
-                            break;
-                        }
-                        cur = cur.saturating_add(1);
-                        if read_uleb128(payload, &mut cur).is_none() {
-                            break;
-                        }
-                        symbols.push(BinarySymbol {
-                            name,
-                            module: None,
-                            section: "export".to_owned(),
-                            defined: true,
-                        });
-                    }
-                }
-            }
-            // Custom section: check for standard `"name"` section.
+    let mut internal_names = false;
+    let mut file = Wasm { rest: sections };
+    while let Some(id) = file.byte() {
+        let Some(payload) = file.number().and_then(|len| file.take(len)) else {
+            gaps.skipped(format!(
+                "WebAssembly section {id} runs past the end of the file"
+            ));
+            break;
+        };
+        let mut section = Wasm { rest: payload };
+        match id {
+            2 => wasm_entries(section, "import", gaps, |entry| {
+                symbols.push(entry.import()?);
+                Some(())
+            }),
+            7 => wasm_entries(section, "export", gaps, |entry| {
+                symbols.push(entry.export()?);
+                Some(())
+            }),
             0 => {
-                let mut cur = 0_usize;
-                if read_wasm_name(payload, &mut cur).as_deref() == Some("name") {
-                    while cur < payload.len() {
-                        let Some(&sub_id) = payload.get(cur) else {
-                            break;
-                        };
-                        cur = cur.saturating_add(1);
-                        let Some(sub_len) =
-                            read_uleb128(payload, &mut cur).and_then(|v| usize::try_from(v).ok())
-                        else {
-                            break;
-                        };
-                        let Some(sub_end) = cur.checked_add(sub_len) else {
-                            break;
-                        };
-                        let Some(sub) = payload.get(cur..sub_end) else {
-                            break;
-                        };
-                        cur = sub_end;
-                        if sub_id == 1 {
-                            // Function names subsection
-                            let mut sc = 0_usize;
-                            if let Some(count) = read_uleb128(sub, &mut sc) {
-                                for _ in 0..count {
-                                    if read_uleb128(sub, &mut sc).is_none() {
-                                        break;
-                                    }
-                                    let Some(name) = read_wasm_name(sub, &mut sc) else {
-                                        break;
-                                    };
-                                    symbols.push(BinarySymbol {
-                                        name,
-                                        module: None,
-                                        section: "name".to_owned(),
-                                        defined: true,
-                                    });
-                                }
-                            }
-                        }
+                // Both sections hold numbered parts: part 1 of `name` lists
+                // functions, part 8 of `linking` is an object's symbol table.
+                let wanted = match section.name().as_deref() {
+                    Some("name") => 1,
+                    Some("linking") => {
+                        let _ = section.number(); // version
+                        8
                     }
+                    _ => continue,
+                };
+                while let Some(part) = section.byte() {
+                    let Some(rest) = section.number().and_then(|len| section.take(len)) else {
+                        gaps.skipped("WebAssembly symbol names run past their section".to_owned());
+                        break;
+                    };
+                    if part != wanted {
+                        continue;
+                    }
+                    internal_names = true;
+                    wasm_entries(Wasm { rest }, "symbol name", gaps, |entry| {
+                        if wanted == 1 {
+                            symbols.push(entry.function_name()?);
+                            Some(())
+                        } else {
+                            entry.linking_symbol(&mut symbols)
+                        }
+                    });
                 }
             }
             _ => {}
         }
     }
+    if !internal_names {
+        gaps.nameless(
+            "WebAssembly module has no function names (stripped); symbol closure audited imports and exports only and does not cover internal functions"
+                .to_owned(),
+        );
+    }
 
-    Some(BinarySymbols {
+    BinarySymbols {
         kind: BinaryKind::Wasm,
         input_kind: InputKind::WasmModule,
         format_label: "wasm32".to_owned(),
@@ -1024,7 +1229,7 @@ fn parse_wasm(bytes: &[u8]) -> Option<BinarySymbols> {
         elf_has_symtab: false,
         elf_has_dynsym: false,
         symbols,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1034,7 +1239,7 @@ fn parse_wasm(bytes: &[u8]) -> Option<BinarySymbols> {
     reason = "synthetic binary fixtures use fixed header offsets"
 )]
 mod tests {
-    use super::{BinaryKind, parse};
+    use super::{BinaryKind, Gaps, parse};
     use crate::model::{Arch, InputKind};
 
     fn push_uleb(out: &mut Vec<u8>, mut val: u32) {
@@ -1204,8 +1409,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_pe_exports_and_imports() {
+    fn pe_sample() -> Vec<u8> {
         // Minimal PE32+ DLL with 1 section holding export + import tables at RVA 0x1000 / raw 0x200.
         let mut buf = vec![0u8; 0x400];
         buf[0..2].copy_from_slice(b"MZ");
@@ -1245,12 +1449,17 @@ mod tests {
         // Import directory at raw 0x280 (RVA 0x1080)
         buf[0x280..0x284].copy_from_slice(&0x10c0u32.to_le_bytes()); // OriginalFirstThunk
         buf[0x280 + 12..0x280 + 16].copy_from_slice(&0x10e0u32.to_le_bytes()); // DLL name RVA
+        buf[0x280 + 16..0x280 + 20].copy_from_slice(&0x10c0u32.to_le_bytes()); // FirstThunk
         // Thunk array at raw 0x2c0 (RVA 0x10c0): 8-byte RVA to hint/name + 0 terminator
         buf[0x2c0..0x2c8].copy_from_slice(&0x1100u64.to_le_bytes());
         buf[0x2e0..0x2eb].copy_from_slice(b"msvcrt.dll\0");
         buf[0x302..0x309].copy_from_slice(b"memcmp\0");
+        buf
+    }
 
-        let parsed = parse(&buf).unwrap();
+    #[test]
+    fn parses_pe_exports_and_imports() {
+        let parsed = parse(&pe_sample()).unwrap();
         assert_eq!(parsed.kind, BinaryKind::Pe);
         assert_eq!(parsed.input_kind, InputKind::SharedLibrary);
         assert_eq!(parsed.arch, Some(Arch::X86_64));
@@ -1316,9 +1525,14 @@ mod tests {
     }
 
     fn problems(bytes: &[u8]) -> Vec<String> {
-        let mut problems = Vec::new();
-        let _ = super::parse_checked(bytes, &mut problems);
-        problems
+        let mut gaps = Gaps::default();
+        let _ = super::parse_checked(bytes, &mut gaps);
+        gaps.unread
+    }
+
+    fn names(bytes: &[u8]) -> Vec<String> {
+        let symbols = parse(bytes).unwrap().symbols;
+        symbols.into_iter().map(|symbol| symbol.name).collect()
     }
 
     #[test]
@@ -1363,6 +1577,272 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("section header 5 of 9"))
         );
+    }
+
+    #[test]
+    fn elf_section_count_kept_in_section_zero_is_used() {
+        let mut buf = elf64_sample();
+        let shoff = usize::try_from(u64::from_le_bytes(buf[40..48].try_into().unwrap())).unwrap();
+        let whole = names(&buf);
+        buf[60..62].fill(0);
+        buf[shoff + 32..shoff + 40].copy_from_slice(&5_u64.to_le_bytes());
+        assert_eq!(names(&buf), whole);
+        assert_eq!(problems(&buf), Vec::<String>::new());
+        // More sections than the file holds.
+        buf[shoff + 32..shoff + 40].copy_from_slice(&70_000_u64.to_le_bytes());
+        assert!(
+            problems(&buf)
+                .iter()
+                .any(|p| p.contains("section header 5 of 70000"))
+        );
+    }
+
+    #[test]
+    fn gcc_lto_object_is_reported() {
+        let mut buf = elf64_sample();
+        let strings = buf[64..]
+            .windows(12)
+            .position(|w| w == b"\0hello_entry")
+            .unwrap()
+            + 64;
+        let marker = b"\0__gnu_lto_slim\0";
+        buf[strings..strings + marker.len()].copy_from_slice(marker);
+        assert!(problems(&buf).iter().any(|p| p.contains("-flto")));
+    }
+
+    fn archive(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = b"!<arch>\n".to_vec();
+        for (name, content) in members {
+            out.extend(format!("{name:<48}{:<10}`\n", content.len()).bytes());
+            out.extend_from_slice(content);
+            if content.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_archive_member_is_read_or_reported() {
+        let object = elf64_sample();
+        let bsd = [b"__.SYMDEF SORTED\0\0\0\0".as_slice(), &[0; 9]].concat();
+        let whole = archive(&[
+            ("/", &[0; 7]),
+            ("/SYM64/", &[0; 8]),
+            ("//", b"a_name_longer_than_a_header_field.o/\nnotes.txt/\n"),
+            ("#1/20", &bsd),
+            ("lib.rmeta/", b"rust\0\0\0\x0a"),
+            ("a.o/", &object),
+        ]);
+        assert_eq!(names(&whole), names(&object));
+        assert_eq!(problems(&whole), Vec::<String>::new());
+
+        let odd = archive(&[
+            ("//", b"a_name_longer_than_a_header_field.o/\nnotes.txt/\n"),
+            ("/0", b"BC\xc0\xde\x35\x14"),
+            ("/37", b"read me"),
+            ("a.o/", &object),
+        ]);
+        assert_eq!(names(&odd), names(&object));
+        assert_eq!(
+            problems(&odd),
+            [
+                "archive member `a_name_longer_than_a_header_field.o` is LLVM bitcode from a build with link-time optimization, which has no symbol table",
+                "archive member `notes.txt` is not an object file this reader knows",
+            ]
+        );
+
+        // The file ends inside the last member, and inside its header.
+        // (The object has an odd length, so one byte of padding comes last.)
+        assert!(problems(&whole[..whole.len() - 2])[0].contains("runs past the end"));
+        assert!(problems(&whole[..whole.len() - object.len() - 9])[0].contains("not readable"));
+    }
+
+    #[test]
+    fn archive_with_thousands_of_members_is_read_to_the_end() {
+        let filler = b"\x7fELF".iter().copied().chain([2, 1]).chain([0; 58]);
+        let filler: Vec<u8> = filler.collect();
+        let object = elf64_sample();
+        let mut members: Vec<(&str, &[u8])> = vec![("m.o/", &filler); 5000];
+        members.push(("last.o/", &object));
+        assert_eq!(names(&archive(&members)), names(&object));
+    }
+
+    #[test]
+    fn a_long_list_of_unread_parts_is_counted() {
+        let junk: Vec<(&str, &[u8])> = vec![("x/", b"junk"); 50];
+        let mut gaps = Gaps::default();
+        let _ = super::parse_checked(&archive(&junk), &mut gaps);
+        assert_eq!(
+            (gaps.unread.len(), gaps.more),
+            (Gaps::SHOWN, 50 - Gaps::SHOWN)
+        );
+    }
+
+    #[test]
+    fn unreadable_pe_tables_are_reported() {
+        let sample = pe_sample();
+        assert_eq!(problems(&sample), Vec::<String>::new());
+        let with = |edits: &[(usize, u32)]| {
+            let mut buf = sample.clone();
+            for (at, value) in edits {
+                buf[*at..*at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            problems(&buf).join("; ")
+        };
+        let directories = 0x80 + 4 + 20 + 112;
+        assert!(with(&[(directories, 0x9000)]).contains("export table"));
+        assert!(with(&[(directories + 8, 0x9000)]).contains("import table"));
+        assert!(with(&[(0x240, 0x9000)]).contains("export 0 of 1"));
+        assert!(with(&[(0x200 + 24, 0x1000)]).contains("export table"));
+        assert!(with(&[(0x2c0, 0x9000)]).contains("import from msvcrt.dll"));
+        assert!(with(&[(0x280, 0x9000)]).contains("import list of msvcrt.dll"));
+        // Names with no address table beside them are read all the same.
+        let mut no_addresses = sample.clone();
+        no_addresses[0x290..0x294].fill(0);
+        assert_eq!(names(&no_addresses), names(&sample));
+        // A COFF symbol table past the end of the file.
+        assert!(with(&[(0x80 + 12, 0x3f0), (0x80 + 16, 2)]).contains("COFF symbol table"));
+    }
+
+    #[test]
+    fn delay_loaded_and_numbered_imports_are_covered() {
+        let mut buf = pe_sample();
+        // Room for 14 data directories, with the section table after them.
+        let opt = 0x80 + 24;
+        let section: Vec<u8> = buf[opt + 128..opt + 168].to_vec();
+        buf[opt + 128..opt + 168].fill(0);
+        buf[0x80 + 20..0x80 + 22].copy_from_slice(&224_u16.to_le_bytes());
+        buf[opt + 108..opt + 112].copy_from_slice(&14_u32.to_le_bytes());
+        buf[opt + 224..opt + 264].copy_from_slice(&section);
+        let mut put = |at: usize, value: u32| {
+            buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        put(opt + 112 + 13 * 8, 0x1140);
+        put(0x340, 1); // the fields are relative to the image
+        put(0x344, 0x10e0); // DLL name
+        put(0x34c, 0x1180); // address table
+        put(0x350, 0x1190); // name table
+        put(0x390, 0x11b0);
+        put(0x398, 7);
+        put(0x39c, 0x8000_0000); // number 7
+        buf[0x3b2..0x3bb].copy_from_slice(b"bcrypt_x\0");
+
+        let mut gaps = Gaps::default();
+        let parsed = super::parse_checked(&buf, &mut gaps).unwrap();
+        assert_eq!(gaps.unread, Vec::<String>::new());
+        assert!(
+            parsed
+                .symbols
+                .iter()
+                .any(|s| s.name == "bcrypt_x" && !s.defined)
+        );
+        assert!(
+            gaps.unnamed
+                .iter()
+                .any(|n| n.contains("1 function(s) by number"))
+        );
+        assert!(
+            gaps.unnamed
+                .iter()
+                .any(|n| n.contains("no COFF symbol table"))
+        );
+        // Fields in the old form, relative to nothing the reader knows.
+        buf[0x340] = 0;
+        assert!(problems(&buf)[0].contains("delay-load import table"));
+    }
+
+    fn wasm_module(sections: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        for (id, payload) in sections {
+            out.extend(wasm_section(*id, payload));
+        }
+        out
+    }
+
+    #[test]
+    fn wasm_imports_of_every_kind_are_stepped_over() {
+        // A memory with 64-bit addresses, a maximum of 2^48 pages and its own
+        // page size, a table and a global of a typed reference, and a tag.
+        let imports = [
+            b"\x06".as_slice(),
+            b"\x01m\x01a\x02\x0d\x01\x80\x80\x80\x80\x80\x80\x40\x00",
+            b"\x01m\x01b\x01\x63\x90\x01\x01\x01\x02",
+            b"\x01m\x01c\x03\x64\x05\x00",
+            b"\x01m\x01d\x04\x00\x03",
+            b"\x01m\x01e\x01\x70\x00\x01",
+            b"\x01m\x06memcmp\x00\x00",
+        ]
+        .concat();
+        let module = wasm_module(&[(2, &imports)]);
+        assert_eq!(names(&module), ["a", "b", "c", "d", "e", "memcmp"]);
+        assert_eq!(problems(&module), Vec::<String>::new());
+
+        // An import of a kind that came later hides those after it.
+        let unknown = wasm_module(&[(2, b"\x02\x01m\x01a\x20\x00\x01m\x01b\x00\x00")]);
+        assert_eq!(
+            problems(&unknown),
+            ["WebAssembly import 0 of 2 is not readable"]
+        );
+    }
+
+    #[test]
+    fn wasm_object_symbol_table_is_read() {
+        // A defined function, an undefined one, one data symbol and a section.
+        let linking = [
+            b"\x07linking\x02".as_slice(),
+            b"\x08\x2a\x05",
+            b"\x00\x00\x01\x0baes_encrypt",
+            b"\x00\x10\x00",
+            b"\x00\x50\x00\x06memcmp",
+            b"\x01\x00\x04sbox\x00\x00\x10",
+            b"\x03\x02\x01",
+        ]
+        .concat();
+        let module = wasm_module(&[(0, &linking)]);
+        let parsed = parse(&module).unwrap();
+        let seen: Vec<(&str, bool)> = parsed
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.defined))
+            .collect();
+        assert_eq!(
+            seen,
+            [("aes_encrypt", true), ("memcmp", false), ("sbox", true)]
+        );
+        assert_eq!(problems(&module), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unreadable_wasm_sections_are_reported() {
+        let short = |id, payload: &[u8]| problems(&wasm_module(&[(id, payload)])).join("; ");
+        assert!(short(2, b"\x02\x01m\x01a\x00\x00").contains("import 1 of 2"));
+        assert!(short(7, b"\x01\x05entry\x00").contains("export 0 of 1"));
+        assert!(short(2, b"").contains("import list"));
+        assert!(short(0, b"\x04name\x01\x09\x01\x00\x01a").contains("run past their section"));
+        assert!(short(0, b"\x04name\x01\x04\x02\x00\x01a").contains("symbol name 1 of 2"));
+        let mut cut = wasm_module(&[(7, b"\x01\x05entry\x00\x01")]);
+        cut.pop();
+        assert_eq!(
+            problems(&cut),
+            ["WebAssembly section 7 runs past the end of the file"]
+        );
+    }
+
+    #[test]
+    fn stripped_wasm_module_says_what_was_not_covered() {
+        let notes = |bytes: &[u8]| {
+            let mut gaps = Gaps::default();
+            let _ = super::parse_checked(bytes, &mut gaps);
+            gaps.unnamed
+        };
+        let stripped = wasm_module(&[(7, b"\x01\x05entry\x00\x01")]);
+        assert!(notes(&stripped)[0].contains("no function names"));
+        let named = wasm_module(&[(0, b"\x04name\x01\x04\x01\x00\x01a")]);
+        assert_eq!(notes(&named), Vec::<String>::new());
+        // One note for an archive of stripped modules.
+        let both = archive(&[("a.o/", &stripped), ("b.o/", &stripped)]);
+        assert_eq!(notes(&both).len(), 1);
     }
 
     #[test]
