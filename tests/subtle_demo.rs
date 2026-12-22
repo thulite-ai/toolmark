@@ -51,7 +51,7 @@ fn subtle_consumer_passes_in_linked_mode() {
         // `subtle`'s own never-inlined barrier, found by its Rust path under
         // whichever mangling scheme the compiler used.
         .expect_text("symbol subtle::black_box")
-        .expect_text("PASS: every rule held on 4 symbol(s) of the linked input.");
+        .expect_text("PASS: every rule held on 4 symbols of the linked input.");
     assert_eq!(
         run.stdout.matches("no_branches: ok").count(),
         4,

@@ -91,7 +91,7 @@ fn clean_consumer_passes() {
         // The helper keeps a mangled symbol and is checked under its Rust path.
         .expect_text("symbol ct_prims::wipe_limbs")
         .expect_text("-> ct_prims::wipe_limbs (listed in wipe_calls)")
-        .expect_text("PASS: every rule held on 7 symbol(s) of the linked input. This is a linked-artifact claim only.")
+        .expect_text("PASS: every rule held on 7 symbols of the linked input. This is a linked-artifact claim only.")
         .expect_text("(exit 0)");
 
     // The digest in the report is the digest of the file that was inspected.
@@ -191,7 +191,7 @@ fn inlined_symbol_is_an_inspection_error_unless_allowed() {
         .expect_exit(0)
         .expect_text("not checked (1):")
         .expect_text("fixture_ct_select: not present in linked artifact, not checked (inlined or removed; allow_inlined = true")
-        .expect_text("PASS: every rule held on 6 symbol(s)");
+        .expect_text("PASS: every rule held on 6 symbols");
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn emitted_assembly_is_checked_before_lto() {
         .expect_text("claim: pre-LTO")
         .expect_text("checked (asm claims, 7 symbols):")
         .expect_text(
-            "PASS: every rule held on 7 symbol(s) of the asm input. This is a pre-LTO claim only.",
+            "PASS: every rule held on 7 symbols of the asm input. This is a pre-LTO claim only.",
         );
     asm(&[&leaky, &prims])
         .expect_exit(1)

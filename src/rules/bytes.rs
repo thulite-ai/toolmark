@@ -48,6 +48,7 @@ use super::{
 use crate::demangle::plain_target;
 use crate::model::Format;
 use crate::policy::{SymbolRule, WipeTarget};
+use crate::report::count;
 
 /// What a pointer points into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1118,13 +1119,16 @@ pub(super) fn check_fixed_addresses(
     let found = outcome.findings.len().saturating_sub(before);
     let summary = if found == 0 {
         format!(
-            "0 non-fixed memory accesses across {mem_ops} memory operation(s) in {} instructions",
-            body.insns.len()
+            "0 non-fixed memory accesses across {} in {}",
+            count(mem_ops, "memory operation"),
+            count(body.insns.len(), "instruction")
         )
     } else {
         format!(
-            "{found} non-fixed or untracked memory access(es) across {mem_ops} memory operation(s) in {} instructions",
-            body.insns.len()
+            "{} across {} in {}",
+            count(found, "non-fixed or untracked memory access"),
+            count(mem_ops, "memory operation"),
+            count(body.insns.len(), "instruction")
         )
     };
     outcome.checks.push(Check {

@@ -63,7 +63,7 @@ fn asm_mode_three_exits() {
         .expect_text("claim: pre-LTO")
         .expect_text("input sha256: ")
         .expect_text("policy sha256: ")
-        .expect_text("PASS: every rule held on 1 symbol(s)")
+        .expect_text("PASS: every rule held on 1 symbol of")
         .expect_text("This is a pre-LTO claim only.");
 
     let fail = gate(&["asm", "--policy", &policy, "--target", X86, &divides]);

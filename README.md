@@ -75,7 +75,7 @@ on register-indexed lookups and loop-stepped addresses:
   symbol demo_sbox_lookup
     forbid_division: ok: 0 division instructions or division-routine calls in 3 instructions
     no_branches: ok: 0 conditional branches or indirect jumps in 3 instructions
-    fixed_addresses: FAILED: 1 non-fixed or untracked memory access(es) across 1 memory operation(s) in 3 instructions
+    fixed_addresses: FAILED: 1 non-fixed or untracked memory access across 1 memory operation in 3 instructions
 
   RULE FAILURE: demo_sbox_lookup: fixed_addresses: `movzbl (%rsi,%rax,1), %eax` at <embedded:demo.s>:52 (demo.rs:65):
     memory operand `(%rsi,%rax,1)` does not resolve to a tracked argument, stack or static address plus a constant offset

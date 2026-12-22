@@ -69,7 +69,7 @@ fn clean_consumer_passes() {
             .expect_text(&format!("target: {target} (aarch64)"))
             .expect_text(&format!("file format: {format}"))
             .expect_text("checked (linked claims, 7 symbols):")
-            .expect_text("PASS: every rule held on 7 symbol(s) of the linked input. This is a replayed-listing claim only.")
+            .expect_text("PASS: every rule held on 7 symbols of the linked input. This is a replayed-listing claim only.")
             // The volatile wipe: four stores of the zero register, each listed.
             .expect_text("require_wipe: ok: 4 zeroing stores and 0 wipe calls observed; the floor is 4")
             .expect_text(": str xzr, [sp, #0x18]")
@@ -163,7 +163,7 @@ fn inlined_symbol_is_an_inspection_error_unless_allowed() {
             .expect_exit(0)
             .expect_text("not checked (1):")
             .expect_text("fixture_ct_select: not present in linked artifact, not checked (inlined or removed; allow_inlined = true")
-            .expect_text("PASS: every rule held on 6 symbol(s)");
+            .expect_text("PASS: every rule held on 6 symbols");
     }
 }
 
@@ -324,8 +324,8 @@ fn undecoded_bytes_are_an_incomplete_decode() {
         });
         linked_with(&replay, &artifact, target, "tests/policies/toolmark.toml")
             .expect_exit(2)
-            .expect_text("fixture_reduce: 4 byte(s) at 0x")
-            .expect_text("are not decoded as an instruction")
+            .expect_text("fixture_reduce: 4 bytes at 0x")
+            .expect_text("did not decode as an instruction")
             .expect_no_text("PASS");
     }
 }
@@ -429,7 +429,7 @@ fn emitted_assembly_three_exits() {
         .expect_text("checked (asm claims, 7 symbols):")
         .expect_text("symbol ct_prims::wipe_limbs")
         .expect_text(
-            "PASS: every rule held on 7 symbol(s) of the asm input. This is a pre-LTO claim only.",
+            "PASS: every rule held on 7 symbols of the asm input. This is a pre-LTO claim only.",
         );
         asm(
             dir,

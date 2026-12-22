@@ -15,7 +15,7 @@ use crate::demangle::{display, plain_target, spellings};
 use crate::model::{Arch, Body, Format, InputKind, Insn, Mode};
 use crate::objdump::{self, Decoded, Range, RangeDump, Symbol};
 use crate::policy::{Policy, Selector, SymbolRule, glob_match};
-use crate::report::{Input, Report, SymbolReport};
+use crate::report::{Input, Report, SymbolReport, count};
 use crate::rules::{self, BranchKind, Check, Finding, flow::Control};
 use crate::sha256;
 
@@ -203,8 +203,8 @@ fn audit_symbol_closure(
     let defined_count = deduped.iter().filter(|s| s.defined).count();
     let undef_count = deduped.len().saturating_sub(defined_count);
     report.facts.push(format!(
-        "symbol closure audited {} symbol(s) ({defined_count} defined, {undef_count} undefined/imported)",
-        deduped.len()
+        "symbol closure audited {} ({defined_count} defined, {undef_count} undefined/imported)",
+        count(deduped.len(), "symbol")
     ));
 
     if !policy.forbid_symbols.is_empty() {
@@ -248,8 +248,9 @@ fn audit_symbol_closure(
             rule: "forbid_symbols",
             passed: matched == 0,
             summary: format!(
-                "{matched} forbidden symbol match(es) across {} audited symbol(s) (patterns: {})",
-                deduped.len(),
+                "{} across {} (patterns: {})",
+                count(matched, "forbidden symbol match"),
+                count(deduped.len(), "audited symbol"),
                 policy.forbid_symbols.join(", ")
             ),
             observed,
@@ -261,21 +262,21 @@ fn audit_symbol_closure(
         let mut missing = 0_usize;
         let mut observed = Vec::new();
         for pattern in &policy.require_symbols {
-            let mut count = 0_usize;
+            let mut hits = 0_usize;
             let mut first = String::new();
             for sym in &deduped {
                 if symbol_matches_pattern(sym, format, pattern) {
-                    if count == 0 {
+                    if hits == 0 {
                         let shown = display(plain_target(&sym.raw), format);
                         first = match &sym.module {
                             Some(module) => format!("{module}::{shown}"),
                             None => shown,
                         };
                     }
-                    count = count.saturating_add(1);
+                    hits = hits.saturating_add(1);
                 }
             }
-            if count == 0 {
+            if hits == 0 {
                 missing = missing.saturating_add(1);
                 report.failures.push(Finding {
                     symbol: pattern.clone(),
@@ -283,8 +284,8 @@ fn audit_symbol_closure(
                     at: source_label.to_owned(),
                     instruction: pattern.clone(),
                     detail: format!(
-                        "required symbol pattern `{pattern}` was not found across {} audited symbol(s)",
-                        deduped.len()
+                        "required symbol pattern `{pattern}` was not found across {}",
+                        count(deduped.len(), "audited symbol")
                     ),
                     source_file: None,
                     source_line: None,
@@ -292,7 +293,8 @@ fn audit_symbol_closure(
                 observed.push(format!("MISSING `{pattern}`"));
             } else {
                 observed.push(format!(
-                    "FOUND `{pattern}` ({count} match(es), e.g. `{first}`)"
+                    "FOUND `{pattern}` ({}, e.g. `{first}`)",
+                    count(hits, "match")
                 ));
             }
         }
@@ -301,9 +303,9 @@ fn audit_symbol_closure(
             rule: "require_symbols",
             passed: missing == 0,
             summary: format!(
-                "{found} of {} required symbol pattern(s) found across {} audited symbol(s)",
-                policy.require_symbols.len(),
-                deduped.len()
+                "{found} of {} found across {}",
+                count(policy.require_symbols.len(), "required symbol pattern"),
+                count(deduped.len(), "audited symbol")
             ),
             observed,
             wipe_coverage: None,
@@ -557,8 +559,8 @@ fn apply_follow_calls(
                 if !outcome.findings.is_empty() {
                     violations = violations.saturating_add(outcome.findings.len());
                     observed.push(format!(
-                        "{cur_shown} -> {target_shown} (depth {next_depth}): FAILED ({} finding(s))",
-                        outcome.findings.len()
+                        "{cur_shown} -> {target_shown} (depth {next_depth}): FAILED ({})",
+                        count(outcome.findings.len(), "finding")
                     ));
                 } else if !outcome.incomplete {
                     observed.push(format!(
@@ -607,7 +609,9 @@ fn apply_follow_calls(
                 rule: "follow_calls",
                 passed: violations == 0,
                 summary: format!(
-                    "{checked_callees} transitive callee(s) checked, {allowlisted} allowlisted, {violations} violation(s)"
+                    "{} checked, {allowlisted} allowlisted, {}",
+                    count(checked_callees, "transitive callee"),
+                    count(violations, "violation")
                 ),
                 observed,
                 wipe_coverage: None,
@@ -1051,8 +1055,8 @@ fn refuse_unread(report: &mut Report, gaps: &binsym::Gaps) {
     }
     if gaps.more > 0 {
         report.errors.push(format!(
-            "{} more part(s) of the symbol tables could not be read",
-            gaps.more
+            "{} of the symbol tables could not be read",
+            count(gaps.more, "more part")
         ));
     }
 }
@@ -1300,9 +1304,9 @@ fn inspect_linked_text_internal(
     let mut report = new_report(Mode::Linked, input_kind, target, arch, policy, policy_path);
     report.inputs.push(input);
     report.facts.push(format!(
-        "file format: {} ({} file or archive member(s))",
+        "file format: {} ({})",
         table.formats.join(", "),
-        table.members
+        count(table.members, "file or archive member")
     ));
     report.facts.extend(facts);
 

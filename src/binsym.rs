@@ -6,6 +6,7 @@
 //! and WebAssembly import/export/`name` sections without external crates.
 
 use crate::model::{Arch, Format, InputKind};
+use crate::report::count;
 
 /// Container format recognized by [`parse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,7 +282,7 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps) -> BinarySymbols {
     BinarySymbols {
         kind: BinaryKind::Archive,
         input_kind: InputKind::StaticArchive,
-        format_label: format!("ar static archive ({members} object member(s))"),
+        format_label: format!("ar static archive ({})", count(members, "object member")),
         arch,
         name_format,
         elf_has_symtab,
@@ -948,8 +949,8 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     }
     if pe.by_ordinal > 0 {
         gaps.nameless(format!(
-            "PE imports {} function(s) by number; they have no name to match against a pattern",
-            pe.by_ordinal
+            "PE imports {} by number, with no name to match against a pattern",
+            count(pe.by_ordinal, "function")
         ));
     }
 
@@ -1740,7 +1741,7 @@ mod tests {
         assert!(
             gaps.unnamed
                 .iter()
-                .any(|n| n.contains("1 function(s) by number"))
+                .any(|n| n.contains("1 function by number"))
         );
         assert!(
             gaps.unnamed

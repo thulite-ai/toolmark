@@ -316,7 +316,7 @@ fn follow_calls_transitive_closure_cycles_allowlist_and_fail_closed() {
         &clean_asm,
     ])
     .expect_exit(0)
-    .expect_text("follow_calls: ok: 2 transitive callee(s) checked, 1 allowlisted, 0 violation(s)")
+    .expect_text("follow_calls: ok: 2 transitive callees checked, 1 allowlisted, 0 violations")
     .expect_text("safe_ext_helper: allowlisted")
     .expect_text("cyc_b -> cyc_a: cycle (already visited)");
 

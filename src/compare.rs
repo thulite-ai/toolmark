@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::json::{self, Value as Json, field};
+use crate::report::count;
 
 /// A symbol and rule that newly failed in the new report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -493,16 +494,16 @@ impl Comparison {
         if self.has_regressions() {
             let _ = writeln!(
                 out,
-                "\nresult: REGRESSION DETECTED ({} newly failing, {} wipe-byte regression(s), {} newly omitted). (exit 1)",
+                "\nresult: REGRESSION DETECTED ({} newly failing, {}, {} newly omitted). (exit 1)",
                 self.newly_failing.len(),
-                self.wipe_byte_regressions.len(),
+                count(self.wipe_byte_regressions.len(), "wipe-byte regression"),
                 self.newly_omitted.len()
             );
         } else {
             let _ = writeln!(
                 out,
-                "\nresult: NO REGRESSIONS across {} compared symbol(s). (exit 0)",
-                self.instruction_deltas.len()
+                "\nresult: NO REGRESSIONS across {}. (exit 0)",
+                count(self.instruction_deltas.len(), "compared symbol")
             );
         }
         out

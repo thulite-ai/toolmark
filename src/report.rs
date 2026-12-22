@@ -185,8 +185,8 @@ impl Report {
     pub fn claims(&self) -> Vec<String> {
         let mut out = vec![self.claim().to_owned()];
         out.push(format!(
-            "checked {} symbol(s) in {} ({}) under policy sha256 {}",
-            self.symbols.len(),
+            "checked {} in {} ({}) under policy sha256 {}",
+            count(self.symbols.len(), "symbol"),
             self.input_kind,
             self.arch_name(),
             self.policy_sha256
@@ -298,14 +298,14 @@ impl Report {
         }
         if !self.not_checked.is_empty() {
             out.push(format!(
-                "{} policy symbol(s) marked allow_inlined were absent and not checked",
-                self.not_checked.len()
+                "did not check {} marked allow_inlined and absent",
+                count(self.not_checked.len(), "policy symbol")
             ));
         }
         if !self.errors.is_empty() {
             out.push(format!(
-                "inspection was incomplete ({} error(s)); no pass is claimed",
-                self.errors.len()
+                "inspection was incomplete ({}); no pass is claimed",
+                count(self.errors.len(), "error")
             ));
         }
         if self.caller_supplied_provenance.is_some() {
@@ -483,25 +483,25 @@ impl Report {
                 )
             }
             Verdict::Pass => format!(
-                "PASS: every rule held on {} symbol(s) of the {} input. {pass_claim}",
-                self.symbols.len(),
+                "PASS: every rule held on {} of the {} input. {pass_claim}",
+                count(self.symbols.len(), "symbol"),
                 self.mode,
             ),
             Verdict::RuleFailure => format!(
-                "RULE FAILURE: {} finding(s) break a rule{}.",
-                self.failures.len(),
+                "RULE FAILURE: {}{}.",
+                count(self.failures.len(), "finding"),
                 if self.errors.is_empty() {
                     String::new()
                 } else {
                     format!(
-                        ", and {} inspection error(s) are listed above",
-                        self.errors.len()
+                        ", and {} listed above",
+                        count(self.errors.len(), "inspection error")
                     )
                 }
             ),
             Verdict::InspectionError => format!(
-                "INSPECTION ERROR: {} problem(s) kept the inspection from being complete. No pass is claimed.",
-                self.errors.len()
+                "INSPECTION ERROR: {} kept the inspection from being complete. No pass is claimed.",
+                count(self.errors.len(), "problem")
             ),
         };
         let _ = writeln!(
@@ -1135,6 +1135,20 @@ fn disassembler_json(disassembler: Option<&Disassembler>) -> Json {
     ])
 }
 
+/// `1 run`, `2 runs`, `2 matches`, `2 entries`.
+pub(crate) fn count(n: impl std::fmt::Display, what: &str) -> String {
+    let n = n.to_string();
+    if n == "1" {
+        return format!("1 {what}");
+    }
+    let (stem, end) = match what.strip_suffix('y') {
+        Some(stem) => (stem, "ies"),
+        None if what.ends_with(['s', 'h', 'x']) => (what, "es"),
+        None => (what, "s"),
+    };
+    format!("{n} {stem}{end}")
+}
+
 /// Escape untrusted fields before interpolating them into human-readable lines.
 pub(crate) fn one_line(text: &str) -> String {
     let mut out = String::new();
@@ -1324,8 +1338,8 @@ warning: --source-lines: no DWARF line info found
         [0..32)  ????????████████████████████████  (24/32 B zero)
   RULE FAILURE: f: forbid_division: `divq %rsi`
 result: PASS: every rule held
-result: RULE FAILURE: 1 finding(s)
-result: INSPECTION ERROR: 1 problem(s)
+result: RULE FAILURE: 1 finding
+result: INSPECTION ERROR: 1 problem
   demo_arg_wipe           32/32 B of arg0 proven zero         held
   demo_sbox_lookup        secret-indexed S-box load caught    caught
 ";

@@ -8,6 +8,7 @@
 
 use crate::model::Body;
 use crate::policy::TimingProfile;
+use crate::report::count;
 use crate::rules::{Check, Outcome, finding};
 use crate::sha256;
 
@@ -1223,7 +1224,8 @@ pub(super) fn check(profile: TimingProfile, body: &Body, shown: &str, outcome: &
     let mut observed = vec![format!("non-claim: {}", non_claim(profile))];
     if profile == TimingProfile::RiscvZkt {
         observed.push(format!(
-            "{glue} load/store/return instruction(s) outside normative Zkt DIEL"
+            "{} outside normative Zkt DIEL",
+            count(glue, "load/store/return instruction")
         ));
     }
     outcome.checks.push(Check {

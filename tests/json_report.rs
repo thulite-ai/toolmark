@@ -477,7 +477,7 @@ fn linked_json_names_the_disassembler_under_observed() {
             path: "target/release/app".to_owned(),
             sha256: "ab".repeat(32),
         }],
-        facts: vec!["file format: elf64-littleaarch64 (1 file or archive member(s))".to_owned()],
+        facts: vec!["file format: elf64-littleaarch64 (1 file or archive member)".to_owned()],
         disassembler: Some(Disassembler {
             tool: "/opt/llvm/bin/llvm-objdump".to_owned(),
             version: "LLVM version 23.1.5".to_owned(),

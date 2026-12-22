@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::model::{Arch, Format};
+use crate::report::count;
 
 /// One symbol-table entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -428,8 +429,11 @@ impl Sweep<'_> {
             }
             if undecoded {
                 dump.problems.push(format!(
-                    "{} byte(s) at 0x{:x} are not decoded as an instruction (`{} {}`)",
-                    insn.len, insn.address, insn.mnemonic, insn.operands
+                    "{} at 0x{:x} did not decode as an instruction (`{} {}`)",
+                    count(insn.len, "byte"),
+                    insn.address,
+                    insn.mnemonic,
+                    insn.operands
                 ));
             }
             dump.insns.push(insn.clone());
