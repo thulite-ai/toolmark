@@ -509,12 +509,7 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
             } else {
                 elf_has_dynsym = true;
             }
-            let min_entry = if is_64 { 24 } else { 16 };
-            let entsize = if entry_len >= min_entry {
-                entry_len
-            } else {
-                min_entry
-            };
+            let entsize = if is_64 { 24 } else { 16 };
             let section_tag = if sec_kind == SHT_DYNSYM {
                 ".dynsym"
             } else {
@@ -537,6 +532,17 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
                 ));
                 continue;
             };
+            if entry_len != entsize {
+                gaps.skipped(format!(
+                    "ELF {section_tag}: its entries have {entry_len} bytes and not {entsize}"
+                ));
+                continue;
+            }
+            if symtab.len() % entsize != 0 {
+                gaps.skipped(format!(
+                    "ELF {section_tag}: {sec_size} bytes end inside an entry"
+                ));
+            }
             let count = symtab.len() / entsize;
             for sym_i in 0..count {
                 let Some(pos) = sym_i.checked_mul(entsize) else {

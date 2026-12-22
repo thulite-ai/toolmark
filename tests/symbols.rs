@@ -739,6 +739,22 @@ fn a_member_of_an_archive_that_lost_its_names_is_not_a_pass() {
 }
 
 #[test]
+fn a_symbol_table_with_a_broken_entry_is_not_a_pass() {
+    let dir = scratch("symbols-partial");
+    let whole = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
+    let table = section_header(&whole, 2);
+    // The table ends inside its last entry, or its entries have another size.
+    for (field, value) in [(32, 47), (56, 25), (56, 48), (56, 0)] {
+        let mut broken = whole.clone();
+        broken[table + field] = value;
+        closure(&save(&dir, "broken.so", &broken), &[])
+            .expect_exit(2)
+            .expect_text("ELF .symtab: ")
+            .expect_text("so artifact symbol-closure rules cannot be verified");
+    }
+}
+
+#[test]
 fn a_thin_archive_is_read_with_the_files_it_names() {
     let dir = scratch("symbols-thin");
     let whole = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
