@@ -100,6 +100,27 @@ pub(crate) fn control(arch: Arch, insn: &Insn) -> Control {
     }
 }
 
+/// A reachable instruction after which execution can continue past the end
+/// of the body, into code that belongs to something else. A call is not
+/// one: the analysis assumes it returns, and a call that does not return
+/// commonly ends a body.
+pub(crate) fn runs_off_end(arch: Arch, body: &Body) -> Option<&Insn> {
+    let n = body.insns.len();
+    let flow = Flow::new(arch, body, false);
+    flow.reachable.iter().find_map(|&i| {
+        let insn = body.insns.get(i)?;
+        let past = |t: usize| t >= n;
+        let off = match control(arch, insn) {
+            Control::Fall => past(i.saturating_add(1)) && !super::is_call(arch, insn),
+            Control::Leave { conditional: true } => past(i.saturating_add(1)),
+            Control::Branch(t) => past(t) || past(i.saturating_add(1)),
+            Control::Jump(t) => past(t),
+            Control::Leave { conditional: false } | Control::Return | Control::Stop => false,
+        };
+        off.then_some(insn)
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Flow {
     pub reachable: BTreeSet<usize>,

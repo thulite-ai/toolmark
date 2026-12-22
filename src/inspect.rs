@@ -536,6 +536,10 @@ fn apply_follow_calls(
                     }
                 };
                 checked_callees = checked_callees.saturating_add(1);
+                if let Some(insn) = rules::flow::runs_off_end(report.arch, &callee_body) {
+                    violations = violations.saturating_add(1);
+                    report.errors.push(runs_past_end(&target_shown, insn));
+                }
                 let outcome = rules::check_with_helpers(
                     report.arch,
                     format,
@@ -612,6 +616,14 @@ fn apply_follow_calls(
     }
 }
 
+fn runs_past_end(shown: &str, insn: &Insn) -> String {
+    format!(
+        "{shown}: {}: `{}` can run past the end of the body into code that was not checked",
+        insn.at,
+        insn.text()
+    )
+}
+
 struct Selected<'p, 'b> {
     cand_idx: usize,
     rule: &'p SymbolRule,
@@ -670,6 +682,9 @@ fn apply(
                     report.errors.push(format!(
                         "{shown}: data-flow analysis exceeded its step limit"
                     ));
+                }
+                if let Some(insn) = rules::flow::runs_off_end(report.arch, item.body) {
+                    report.errors.push(runs_past_end(&shown, insn));
                 }
                 report.symbols.push(SymbolReport {
                     entry: entry_text(item.rule),

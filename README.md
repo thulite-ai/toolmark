@@ -164,9 +164,11 @@ failure can coexist with incomplete coverage. Exit 2 yields `unknown` and
 `complete: false`. The embedded demo uses `info` and exit 0, with the
 intentionally failing checks in `details`.
 
-Wipe floors fail if a reachable path runs off the body, reaches an undecoded
-end label or uses an unsupported system exit such as `syscall`, `sysretq` or
-`iretq`. Traps such as `ud2` and `brk` end the path without a return. A body
+A reachable path that runs past the last instruction of a body is an
+inspection error for every rule, because the code it runs into was not
+checked. A call as the last instruction is taken to be a call that does not
+return. Wipe floors also fail if a path reaches an undecoded end label or
+uses an unsupported system exit such as `syscall`, `sysretq` or `iretq`. Traps such as `ud2` and `brk` end the path without a return. A body
 still needs a reachable return or tail call. The analysis assumes calls,
 including panic calls, can return. It makes no claim about cleanup on panic,
 trap termination or unwinding.

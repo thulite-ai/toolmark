@@ -73,7 +73,7 @@ fn floating_point_division() {
         assert!(!passes(
             X86,
             "forbid_division=true",
-            &format!("{op} %xmm1, %xmm0")
+            &format!("{op} %xmm1, %xmm0\nretq")
         ));
     }
     // x87, in register and memory forms.
@@ -87,17 +87,20 @@ fn floating_point_division() {
         "fidivl (%rdi)",
         "fidivrs (%rdi)",
     ] {
-        assert!(!passes(X86, "no_float_div=true", code), "{code}");
+        assert!(
+            !passes(X86, "no_float_div=true", &format!("{code}\nretq")),
+            "{code}"
+        );
     }
-    assert!(passes(X86, "no_float_div=true", "fmulp %st, %st(1)"));
-    assert!(!passes(ARM, "no_float_div=true", "fdiv d0, d1, d2"));
+    assert!(passes(X86, "no_float_div=true", "fmulp %st, %st(1)\nretq"));
+    assert!(!passes(ARM, "no_float_div=true", "fdiv d0, d1, d2\nret"));
     // SVE reversed division.
     assert!(!passes(
         ARM,
         "no_float_div=true",
-        "fdivr z0.s, p0/m, z0.s, z1.s"
+        "fdivr z0.s, p0/m, z0.s, z1.s\nret"
     ));
-    assert!(passes(ARM, "no_float_div=true", "udiv x0, x1, x2"));
+    assert!(passes(ARM, "no_float_div=true", "udiv x0, x1, x2\nret"));
 }
 
 #[test]
@@ -119,7 +122,7 @@ fn unreachable_wipes() {
     assert!(passes(
         ARM,
         "require_wipe=true",
-        "cbnz x1, .Llive\nret\n.Llive:\nstr xzr, [x0]"
+        "cbnz x1, .Llive\nret\n.Llive:\nstr xzr, [x0]\nret"
     ));
     assert!(passes(
         X86,
@@ -214,7 +217,7 @@ fn counted_store_loops() {
     assert!(passes(
         X86,
         FLOOR,
-        "xorl %eax, %eax\nmovl $25, %ecx\nrep stosq"
+        "xorl %eax, %eax\nmovl $25, %ecx\nrep stosq\nretq"
     ));
 }
 
@@ -337,5 +340,51 @@ fn invalid_options_are_errors() {
         "drop_impls='x'\nname='y'\nrequire_wipe=true",
     ] {
         assert!(Policy::parse(format!("version=1\n[[symbol]]\n{entry}\n").as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn a_body_that_runs_past_its_end_is_not_a_pass() {
+    let report = |target: &str, asm: &str| {
+        let policy = Policy::parse(
+            b"version=1\n[[symbol]]\nname='f'\nforbid_division=true\nno_branches=true\n",
+        )
+        .unwrap();
+        inspect_asm(
+            &policy,
+            "policy",
+            target,
+            &[("probe.s".into(), format!(".text\n{asm}\n").into_bytes())],
+        )
+        .unwrap()
+    };
+    // `f` has no return, so a call to it runs the division and branch in `g`.
+    for (target, f, g) in [
+        (X86, "nop", "cmpq $0, %rdi\nje .L1\ndivq %rcx\n.L1:\nretq"),
+        (X86, "testq %rdi, %rdi\njne .Lout", "divq %rcx\nretq"),
+        (ARM, "nop", "udiv x0, x0, x1\nret"),
+    ] {
+        let asm = format!("{}{}", function("f", f), function("g", g));
+        let found = report(target, &asm);
+        assert!(
+            found
+                .errors
+                .iter()
+                .any(|e| e.contains("can run past the end of the body")),
+            "{asm}\n{found:?}"
+        );
+        assert_ne!(found.verdict(), toolmark::report::Verdict::Pass, "{asm}");
+    }
+    // A call that does not return, a return, a jump and a trap end a body.
+    for (target, f) in [
+        (X86, "callq core::panicking::panic"),
+        (X86, "retq"),
+        (X86, "jmp g"),
+        (X86, "ud2"),
+        (ARM, "bl abort"),
+        (ARM, "brk #0x1"),
+    ] {
+        let asm = format!("{}{}", function("f", f), function("g", "ret"));
+        assert!(report(target, &asm).errors.is_empty(), "{asm}");
     }
 }

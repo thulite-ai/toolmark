@@ -92,7 +92,7 @@ fn register_bit_indices_and_implicit_addresses() {
         "prefetcht0 (%rdi)",
         "movsb",
     ] {
-        let r = inspect(X86, FIXED, good);
+        let r = inspect(X86, FIXED, &format!("{good}\nretq"));
         assert_eq!(r.verdict(), Verdict::Pass, "{}", r.render());
     }
 }
