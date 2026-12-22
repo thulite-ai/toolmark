@@ -86,7 +86,9 @@ exit `2`.
   Diffs two schema 1 JSON reports across a compiler/LLVM upgrade, reporting
   newly failing rules, wipe-byte regressions, newly inlined/omitted symbols,
   fixed rules, and per-symbol instruction-count deltas (unchanged `N -> N (0)`
-  symbols are suppressed by default unless `--all` is given). Exits `0` on no
+  symbols are suppressed by default unless `--all` is given). Rules on
+  symbol names appear as `whole artifact`, and the second function of one name
+  as `name (2)`. Exits `0` on no
   regressions, `1` when any regression is detected, and `2` on invalid inputs.
 - **`toolmark demo [--explain-wipe] [--html <file>] [--format text|json|sarif] [--report <file>] [--evidence <file>]`**
   Runs the live inspection engine on five embedded x86-64 functions (32/32

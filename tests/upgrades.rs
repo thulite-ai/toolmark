@@ -898,3 +898,88 @@ fn live_input_kinds_and_linked_source_lines() {
     .expect_text("claim: static-archive:")
     .expect_no_text("final linked artifact");
 }
+
+/// Checks the files `old`, then the files `new`, with the options in `line`, and
+/// compares the two reports.
+fn compared(dir: &std::path::Path, line: &[&str], old: &[&str], new: &[&str]) -> support::Run {
+    let report = |name: &str, files: &[&str]| {
+        let path = dir.join(name).to_str().unwrap().to_owned();
+        let shared = ["asm", "--target", X86, "--json", "--report", &path];
+        let _ = gate(&[&shared, line, files].concat());
+        path
+    };
+    let (old, new) = (report("old.json", old), report("new.json", new));
+    gate(&["compare", &old, &new])
+}
+
+/// A file with the function `f`, for x86-64.
+fn one_function(dir: &std::path::Path, name: &str, code: &str) -> String {
+    let text = format!(".text\n.type f,@function\nf: {code}\nret\n.size f,.-f\n");
+    write(dir, name, &text)
+}
+
+#[test]
+fn compare_covers_the_rules_on_the_whole_artifact() {
+    let dir = scratch("compare-artifact");
+    let clean = one_function(&dir, "clean.s", "call other");
+    let banned = one_function(&dir, "banned.s", "call external");
+    // Both reports fail already, because no file has `absent`.
+    let rules = ["--require-symbol", "absent", "--forbid-symbol", "external"];
+    let run = |old: &str, new: &str| compared(&dir, &rules, &[old], &[new]);
+    run(&clean, &banned)
+        .expect_exit(1)
+        .expect_text("REGRESSION: whole artifact: forbid_symbols: 1 forbidden symbol match");
+    run(&banned, &clean).expect_exit(0);
+    run(&clean, &clean).expect_exit(0);
+}
+
+#[test]
+fn compare_covers_each_function_of_one_name() {
+    let dir = scratch("compare-instances");
+    let policy =
+        "version = 1\n[[symbol]]\nname = 'f'\nforbid_division = true\nall_matches = true\n";
+    let policy = write(&dir, "toolmark.toml", policy);
+    let clean = one_function(&dir, "clean.s", "nop");
+    let divides = one_function(&dir, "divides.s", "divl %ecx");
+    let also = one_function(&dir, "also.s", "divl %ecx");
+    let run = |old: &[&str], new: &[&str]| compared(&dir, &["--policy", &policy], old, new);
+    // `also.s` fails in both. The failure in the first file is new.
+    run(&[&clean, &clean, &also], &[&divides, &clean, &also])
+        .expect_exit(1)
+        .expect_text("REGRESSION: f: forbid_division");
+    run(&[&clean, &clean], &[&clean, &divides])
+        .expect_exit(1)
+        .expect_text("REGRESSION: f (2): forbid_division");
+    run(&[&clean, &clean], &[&clean])
+        .expect_exit(1)
+        .expect_text("f (2): was checked in baseline");
+}
+
+#[test]
+fn compare_knows_a_part_that_now_counts_to_its_function() {
+    let dir = scratch("compare-parts");
+    let report = |name: &str, symbols: &[&str]| {
+        let checked: Vec<String> = symbols
+            .iter()
+            .map(|symbol| {
+                format!(
+                    "{{\"symbol\": \"{symbol}\", \"instruction_count\": 1, \"raw\": [\"{symbol}\"], \"rules\": []}}"
+                )
+            })
+            .collect();
+        let text = format!(
+            "{{\"schema_version\": 1, \"tool\": \"toolmark\", \"mode\": \"asm\", \"target\": \"x86_64\", \
+             \"exit_code\": 0, \"verdict\": \"pass\", \"coverage\": {{\"checked\": [{}]}}}}",
+            checked.join(", ")
+        );
+        write(&dir, name, &text)
+    };
+    let old = report("old.json", &["f", "f.cold", "g.cold"]);
+    let both = report("both.json", &["f", "g"]);
+    gate(&["compare", &old, &both]).expect_exit(0);
+    // Nothing covers `g.cold` here.
+    gate(&["compare", &old, &report("one.json", &["f"])])
+        .expect_exit(1)
+        .expect_text("g.cold: was checked in baseline")
+        .expect_no_text("f.cold: was checked");
+}

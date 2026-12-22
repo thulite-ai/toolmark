@@ -45,6 +45,8 @@
 - `toolmark linked` reads x86-64 functions with an atomic instruction. `llvm-objdump` prints the prefixes `lock`, `xacquire` and `xrelease` on lines of their own, and each of them was an inspection error.
 - `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
 - `compare` refuses a report in which a JSON object has the same name twice.
+- `compare` finds a new failure of `forbid_symbols` or `require_symbols` also when the baseline failed another rule already. Of several functions with one name it compared the last one only, and now compares each: the second is `f (2)`.
+- A baseline from an older version lists `f.cold` by itself. `compare` does not call it missing when the new report counts it to `f`.
 
 ### Changed
 
