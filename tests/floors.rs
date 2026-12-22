@@ -311,6 +311,9 @@ fn only_proven_zero_values_count() {
         ("fmov d0, xzr", true),
         ("ldr q0, [x1]", false),
         ("movi v0.16b, #1", false),
+        ("movi v0.4s, #0, lsl #8", true),
+        // Each lane is 0xff here.
+        ("movi v0.4s, #0, msl #8", false),
     ] {
         let body = format!("{setup}\nstp q0, q0, [x0]\nret");
         assert_eq!(passes(ARM, "arg0", 32, &body), zero, "{setup}");

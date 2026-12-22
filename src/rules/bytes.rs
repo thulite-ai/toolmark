@@ -2327,6 +2327,8 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
                 .map(|s| Val::Const(n.cast_unsigned() << s)),
             _ => None,
         },
+        // `msl` shifts ones in.
+        "movi" if third.is_some_and(|shift| shift.starts_with("msl")) => None,
         "movi" | "dup" | "fmov" => second
             .filter(|s| a64_zero(st, s) || s.strip_prefix('#').is_some_and(is_zero_number))
             .map(|_| Val::Zeros(16)),

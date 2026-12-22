@@ -1658,6 +1658,8 @@ fn scan_aarch64(ctx: &WipeContext<'_>) -> WipeScan {
         let is_lane_write = dst_op.contains('[');
         let writes_zero = !is_lane_write
             && match mnemonic {
+                // `msl` shifts ones in.
+                "movi" if ops.iter().any(|op| op.starts_with("msl")) => false,
                 "mov" | "movz" | "movi" | "dup" | "fmov" => ops
                     .get(1)
                     .is_some_and(|src| aarch64_is_zero_source(src, &zero)),
@@ -2198,6 +2200,16 @@ mod tests {
             .0,
             1
         );
+    }
+
+    #[test]
+    fn a_shift_that_moves_ones_in_leaves_no_zero() {
+        let store = |setup: &str| {
+            let insns = [setup, "str\tq0, [x0]"];
+            wipe_ops(Arch::Aarch64, &insns, "", |_: &mut Body| {}).0
+        };
+        assert_eq!(store("movi\tv0.4s, #0x0, lsl #8"), 1);
+        assert_eq!(store("movi\tv0.4s, #0x0, msl #8"), 0);
     }
 
     #[test]
