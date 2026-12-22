@@ -53,7 +53,7 @@ exit `2`.
 | `min_memset_bytes` | integer ≥ 1 | With `require_wipe`: require a single proven zero fill (`memset`/`memset_explicit`/`explicit_memset`, `rep stos`, or simple counted scalar loop) of at least this many bytes. |
 | `min_wipe_bytes` | integer ≥ 1 | With `require_wipe`: require at least this many distinct bytes of `wipe_target` proven zero at every reachable return or tail-call exit. |
 | `required_zero_ranges` | string array | With `require_wipe`: require every listed half-open byte interval (for example `["0..32", "64..96"]` or `["-32..0"]`) of `wipe_target` to be proven zero at every reachable return or tail-call exit. |
-| `wipe_target` | `"arg0"`..`"arg5"`, `"stack"`, `"any"` | With `min_wipe_bytes` or `required_zero_ranges`: target object counted (default `"arg0"`). |
+| `wipe_target` | `"arg0"`..`"arg5"`, `"stack"`, `"any"` | With `min_wipe_bytes` or `required_zero_ranges`: target object counted (default `"arg0"`). `"any"` takes the object with the most proven zero bytes at each exit, so the object may differ from one exit to the next. |
 | `require_wipe_in_loop` | bool | With `require_wipe`: require a counted zero store or wipe call on a reachable control-flow cycle. |
 | `require_call_in_loop` | string | With `require_wipe`: require a counted call to this specific helper on a reachable cycle. |
 | `min_barriers` | integer | With `require_wipe` (`asm` mode only): minimum matched inline-assembly barrier marker pairs (`#APP`/`#NO_APP`, `//APP`/`//NO_APP`, `InlineAsm Start`/`End`). |
