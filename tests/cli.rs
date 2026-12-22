@@ -76,9 +76,13 @@ fn a_refused_command_line_retires_an_older_receipt() {
         gate(refused).expect_exit(2);
         stored("unknown");
     }
-    // The refused words can name a file that was never a receipt.
-    gate(&["asm", "--no-such-flag", "--evidence", &clean]).expect_exit(2);
-    assert_eq!(std::fs::read_to_string(&clean).unwrap(), CLEAN);
+    // The refused words can name a file that this tool never wrote.
+    let theirs = "{\n  \"schema\": \"thulite-evidence-v1\",\n  \"tool\": \"subreap\",\n";
+    let other = write(&dir, "theirs.json", theirs);
+    for (path, text) in [(&clean, CLEAN), (&other, theirs)] {
+        gate(&["asm", "--no-such-flag", "--evidence", path]).expect_exit(2);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
 }
 
 /// A folder can hold a file whose name is not UTF-8, and `*.s` passes it on.
@@ -88,7 +92,10 @@ fn an_argument_that_is_not_utf8_is_an_inspection_error() {
     use std::os::unix::ffi::OsStrExt as _;
     let dir = scratch("cli-not-utf8");
     let evidence = dir.join("evidence.json");
-    std::fs::write(&evidence, r#"{"schema": "thulite-evidence-v1"}"#).unwrap();
+    let policy = write(&dir, "toolmark.toml", POLICY);
+    let clean = write(&dir, "clean.s", CLEAN);
+    let inline = format!("--evidence={}", evidence.display());
+    gate(&["asm", "--policy", &policy, "--target", X86, &inline, &clean]).expect_exit(0);
     for bin in [
         env!("CARGO_BIN_EXE_toolmark"),
         env!("CARGO_BIN_EXE_cargo-toolmark"),

@@ -665,7 +665,8 @@ fn write_receipt(path: &Path, receipt: Evidence) -> bool {
 }
 
 /// A command line that is refused inspects nothing, so a receipt from an earlier run must not
-/// stand in for this one. Any other file is left alone: these words may name anything.
+/// stand in for this one. Any other file is left alone, such as the receipt of another tool:
+/// these words may name anything.
 fn refuse(program: &str, args: &[String], message: &str) -> ExitCode {
     eprint_line(&format!("INSPECTION ERROR: {}", one_line(message)));
     eprint_line(&format!(
@@ -680,7 +681,9 @@ fn refuse(program: &str, args: &[String], message: &str) -> ExitCode {
         };
         if let Some(path) = path.map(Path::new)
             && path.is_file()
-            && std::fs::read_to_string(path).is_ok_and(|old| old.contains("thulite-evidence-v1"))
+            && std::fs::read_to_string(path).is_ok_and(|old| {
+                old.contains("\"schema\": \"thulite-evidence-v1\",\n  \"tool\": \"toolmark\"")
+            })
         {
             let mut receipt = Evidence::new("check");
             receipt.error(message);
