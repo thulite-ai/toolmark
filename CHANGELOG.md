@@ -41,7 +41,7 @@
 - `forbid_symbols` no longer passes over a function whose name starts with `$` or `@`, such as `$evil`. Of several names that differ only after an `@`, as in C++ code for Windows, it compared the first one only, and now compares them all.
 - `forbid_symbols` and `require_symbols` find `memcmp` in 32-bit Windows files, which spell it `_memcmp`. Exports that a DLL passes on to another DLL, Mach-O common symbols and Mach-O aliases are read too.
 - A damaged universal Mach-O file no longer keeps the command busy for ever. One of 92 bytes was enough. Thousands of archives inside each other are an inspection error and no longer exhaust the stack.
-- A report on names alone says that it read symbol tables and gives the target of the file. It used to speak of a disassembly and name the computer it ran on. A `--target` that disagrees with the file is an inspection error.
+- A report on names alone says that it read symbol tables and gives the target of the file. It used to speak of a disassembly and name the computer it ran on. A `--target` that disagrees with the file is an inspection error, also for processors whose instructions no rule knows, such as i386.
 - `toolmark linked` reads x86-64 functions with an atomic instruction. `llvm-objdump` prints the prefixes `lock`, `xacquire` and `xrelease` on lines of their own, and each of them was an inspection error.
 - `toolmark.toml` may start with a byte order mark. Control characters, integers such as `+-5` and a name used for both a key and a table are errors.
 - `compare` refuses a report in which a JSON object has the same name twice.

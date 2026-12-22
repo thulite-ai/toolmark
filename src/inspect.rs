@@ -838,25 +838,48 @@ pub(crate) fn read_artifact(artifact: &Path) -> Result<(Input, InputKind, Vec<u8
     Ok((Input { path, sha256: sha }, kind, bytes))
 }
 
+/// What the target would have to name for the file, if it names something else.
+fn other_target(target: &str, parsed: &BinarySymbols, gaps: &binsym::Gaps) -> Option<String> {
+    let machines = &gaps.machines;
+    if !machines.is_empty() && !machines.iter().any(|machine| machine.fits(target)) {
+        let names: Vec<&str> = machines.iter().map(|machine| machine.name).collect();
+        return Some(names.join(" or "));
+    }
+    if let Some(arch) = parsed.arch
+        && Arch::from_triple(target) != Some(arch)
+    {
+        return Some(arch.to_string());
+    }
+    let apple = Format::from_triple(target) == Format::MachO;
+    let fits = match parsed.kind {
+        BinaryKind::MachO => apple,
+        BinaryKind::Elf | BinaryKind::Pe | BinaryKind::Wasm => !apple,
+        BinaryKind::Archive => true,
+    };
+    (!fits).then(|| format!("a system with {} files", parsed.kind.name()))
+}
+
 fn inspect_binary_symbols_only(
     policy: &Policy,
     policy_path: &str,
     target: Option<&str>,
     input: Input,
-    parsed: &BinarySymbols,
+    (parsed, gaps): (&BinarySymbols, &binsym::Gaps),
     source_lines: bool,
 ) -> Result<Report, String> {
     // No instruction is read, so any file with readable names will do. Where
     // the rules know no name for its architecture, the target says it.
     let named = target.and_then(Arch::from_triple);
+    if let Some(target) = target
+        && let Some(other) = other_target(target, parsed, gaps)
+    {
+        return Err(format!(
+            "the artifact is {} but the target `{target}` does not name {other}",
+            parsed.format_label
+        ));
+    }
     let arch = parsed.arch.or(named).unwrap_or(Arch::X86_64);
     let target_str = match (target, parsed.arch) {
-        (Some(target), Some(arch)) if named != Some(arch) => {
-            return Err(format!(
-                "the artifact is {} but the target `{target}` does not name {arch}",
-                parsed.format_label
-            ));
-        }
         (Some(target), _) => target.to_owned(),
         (None, _) if parsed.kind == BinaryKind::Wasm => "wasm32-unknown-unknown".to_owned(),
         (None, Some(arch)) => arch.name().to_owned(),
@@ -928,6 +951,22 @@ fn report_gaps(policy: &Policy, report: &mut Report, gaps: &binsym::Gaps) {
     }
 }
 
+/// Refuses a rule about instructions in a file whose instructions no reader
+/// here lists.
+fn with_instructions(policy: &Policy, parsed: Option<&BinarySymbols>) -> Result<(), String> {
+    if !policy.symbols.is_empty()
+        && let Some(parsed) = parsed
+        && matches!(parsed.kind, BinaryKind::Pe | BinaryKind::Wasm)
+    {
+        return Err(format!(
+            "disassembly rules (`[[symbol]]`) are not supported for {} artifacts (`{}`); only ELF and Mach-O support instruction disassembly, while PE and WebAssembly support artifact symbol-closure rules (`forbid_symbols` / `require_symbols`)",
+            parsed.kind.name(),
+            parsed.format_label
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn inspect_artifact(
     policy: &Policy,
     policy_path: &str,
@@ -939,9 +978,12 @@ pub(crate) fn inspect_artifact(
 ) -> Result<Report, String> {
     let closure_rules = !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty();
     let mut gaps = binsym::Gaps::default();
-    let filled = binsym::fill_thin_archive(artifact, &bytes).filter(|_| closure_rules);
-    let filled = filled.transpose()?;
-    let bin_syms = binsym::parse_checked(filled.as_ref().unwrap_or(&bytes), &mut gaps);
+    let bin_syms = if closure_rules && let Some(full) = binsym::fill_thin_archive(artifact, &bytes)
+    {
+        binsym::parse_checked(&full?, &mut gaps)
+    } else {
+        binsym::parse_checked(&bytes, &mut gaps)
+    };
     let programs = binsym::programs(&bytes).filter(|_| bin_syms.is_some());
     if let (Some(programs), Some(target)) = (&programs, target) {
         programs.of(target)?;
@@ -950,22 +992,18 @@ pub(crate) fn inspect_artifact(
         && closure_rules
         && let Some(parsed) = bin_syms.as_ref()
     {
-        let mut report =
-            inspect_binary_symbols_only(policy, policy_path, target, input, parsed, source_lines)?;
+        let mut report = inspect_binary_symbols_only(
+            policy,
+            policy_path,
+            target,
+            input,
+            (parsed, &gaps),
+            source_lines,
+        )?;
         report_gaps(policy, &mut report, &gaps);
         return Ok(report);
     }
-    if !policy.symbols.is_empty()
-        && let Some(parsed) = bin_syms.as_ref()
-        && matches!(parsed.kind, BinaryKind::Pe | BinaryKind::Wasm)
-    {
-        return Err(format!(
-            "disassembly rules (`[[symbol]]`) are not supported for {} artifacts (`{}`); only ELF and Mach-O support instruction disassembly, while PE and WebAssembly support artifact symbol-closure rules (`forbid_symbols` / `require_symbols`)",
-            parsed.kind.name(),
-            parsed.format_label
-        ));
-    }
-
+    with_instructions(policy, bin_syms.as_ref())?;
     let objdump = objdump::find(objdump_path)?;
     let version = objdump::version(&objdump)?;
     let (target, target_note) = target_of_run(target)?;

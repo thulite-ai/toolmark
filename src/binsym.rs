@@ -7,6 +7,7 @@
 
 mod functions;
 mod imports;
+mod machine;
 mod thin;
 mod universal;
 
@@ -14,6 +15,7 @@ use self::functions::Named;
 #[cfg(test)]
 pub(crate) use self::imports::tests::library;
 pub(crate) use self::imports::{CodeMap, code_map};
+use self::machine::Machine;
 pub(crate) use self::thin::fill_thin_archive;
 pub(crate) use self::universal::programs;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +111,8 @@ pub(crate) struct Gaps {
     pub unnamed: Vec<String>,
     /// What a complete reading of the names still does not cover.
     pub limits: Vec<String>,
+    /// The processors that the file, or its members, say they are for.
+    pub machines: BTreeSet<Machine>,
 }
 
 impl Gaps {
@@ -147,6 +151,7 @@ impl MemberNotes {
             gaps.skipped(format!("archive member `{member}`: {part}"));
         }
         gaps.more = gaps.more.saturating_add(own.more);
+        gaps.machines.extend(own.machines);
         for (notes, new) in [
             (&mut self.unnamed, own.unnamed),
             (&mut self.limits, own.limits),
@@ -216,6 +221,7 @@ fn parse_object(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         return parse_elf(bytes, gaps);
     }
     if let Some(sections) = bytes.strip_prefix(b"\0asm\x01\0\0\0") {
+        gaps.machines.insert(machine::WASM);
         return Some(parse_wasm(sections, gaps));
     }
     if is_macho_magic(bytes) {
@@ -225,6 +231,8 @@ fn parse_object(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         return parse_pe(bytes, gaps);
     }
     if let Some(symbol) = import_member(bytes) {
+        let number = read_u16(bytes, 6, true);
+        gaps.machines.extend(number.and_then(machine::of_pe));
         return Some(symbol);
     }
     parse_coff(bytes, gaps)
@@ -442,6 +450,8 @@ fn parse_elf(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
         2 => true,
         _ => return None,
     };
+
+    gaps.machines.extend(machine::of_elf(e_machine, is_64));
 
     let (shoff, sh_stride, shnum) = if is_64 {
         (
@@ -1257,6 +1267,7 @@ const fn coff_names(machine: u16) -> Format {
 /// An object file for Windows or UEFI.
 fn parse_coff(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     let header = coff_header(bytes)?;
+    gaps.machines.extend(machine::of_pe(header.machine));
     let (arch, label) = coff_arch(header.machine);
     let mut symbols = Vec::new();
     let table = (header.table, header.count, header.big);
@@ -1352,6 +1363,7 @@ fn parse_pe(bytes: &[u8], gaps: &mut Gaps) -> Option<BinarySymbols> {
     let opt_size = usize::from(read_u16(bytes, coff.checked_add(16)?, true)?);
     let characteristics = read_u16(bytes, coff.checked_add(18)?, true)?;
 
+    gaps.machines.extend(machine::of_pe(machine));
     let (arch, mach_label) = coff_arch(machine);
     let opt_off = coff.checked_add(20)?;
     let sec_off = opt_off.checked_add(opt_size)?;

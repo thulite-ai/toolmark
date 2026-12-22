@@ -627,10 +627,32 @@ fn a_report_on_names_says_what_was_read() {
     closure(&library, &["--target", "x86_64-unknown-freebsd"])
         .expect_exit(0)
         .expect_text("target: x86_64-unknown-freebsd (x86_64)");
+    closure(&library, &["--target", "x86_64-apple-darwin"])
+        .expect_exit(2)
+        .expect_text("does not name a system with ELF files");
+    // Also for a processor whose instructions no rule knows.
+    let arm = save(&dir, "arm.so", &elf(40, &[("f", GLOBAL, 0x10)], &[]));
+    let wasm = save(&dir, "small.wasm", b"\0asm\x01\0\0\0");
+    for (path, machine, target) in [
+        (&arm, "arm", "thumbv7em-none-eabihf"),
+        (&wasm, "wasm", "wasm32-unknown-unknown"),
+    ] {
+        let line = ["linked", "--require-symbol", "f", path, "--target"];
+        let judged = gate(&[&line[..], &[target]].concat());
+        judged.expect_no_text("does not name");
+        gate(&[&line[..], &["x86_64-unknown-linux-gnu"]].concat())
+            .expect_exit(2)
+            .expect_text(&format!("does not name {machine}"));
+    }
     let object = save(&dir, "small.obj", &coff(0x014c, &[("_f", 1, 0, 2, 0)]));
     closure(&object, &["--target", "i686-pc-windows-msvc"])
         .expect_exit(0)
         .expect_text("target: i686-pc-windows-msvc (i386)")
+        .expect_no_text("does not name");
+    closure(&object, &["--target", "x86_64-pc-windows-msvc"])
+        .expect_exit(2)
+        .expect_text("does not name i386");
+    closure(&object, &[])
         .expect_text("this run read the symbol table of a relocatable object file");
 }
 
