@@ -20,6 +20,12 @@ const BYTES: &[&str] = &[
     ".string", ".uleb128", ".value", ".word", ".xword", ".zero",
 ];
 
+/// Those of them that write text, floating-point numbers, or one value many times.
+const NO_ADDRESS: &[&str] = &[
+    ".ascii", ".asciiz", ".asciz", ".base64", ".dcb", ".double", ".ds", ".fill", ".float",
+    ".incbin", ".insn", ".inst", ".org", ".single", ".skip", ".space", ".string", ".zero",
+];
+
 /// Names, marks and settings that compilers write between instructions.
 const QUIET: &[&str] = &[
     ".addrsig",
@@ -83,6 +89,11 @@ const QUIET: &[&str] = &[
     ".weak_definition",
     ".weak_reference",
 ];
+
+/// Whether the directive writes integers, which can be the addresses of symbols.
+pub(super) fn holds_addresses(name: &str) -> bool {
+    BYTES.contains(&name) && !NO_ADDRESS.contains(&name) || name.starts_with(".dc.")
+}
 
 /// Reads a directive and what follows it.
 pub(super) fn effect(arch: Arch, name: &str, arguments: &str) -> Effect {

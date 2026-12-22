@@ -412,3 +412,65 @@ fn a_routine_is_known_by_its_whole_name() {
     fails(X86, &function("leaq fmod(%rip), %rax\nret"));
     fails(X86, &function("movq $__divdi3, %rax\nret"));
 }
+
+/// What a ban on the symbol `external` says about a file.
+fn ban(target: &str, asm: &str) -> Report {
+    let policy = b"version=1\n[artifact]\nforbid_symbols=['external']\n";
+    let policy = Policy::parse(policy).unwrap();
+    let files = [("probe.s".to_owned(), asm.as_bytes().to_vec())];
+    inspect_asm(&policy, "policy", target, &files).unwrap()
+}
+
+#[test]
+fn a_ban_covers_every_symbol_that_the_file_names() {
+    for (target, code) in [
+        (X86, "movl $external, %eax"),
+        (X86, "leaq external(%rip), %rax"),
+        (X86, "call external@PLT"),
+        (ARM, "adrp x0, external\nadd x0, x0, :lo12:external"),
+        (ARM, "ldr x0, =external"),
+        (APPLE, "adrp x0, _external@PAGE"),
+        (RISCV, "la a0, external"),
+        (RISCV, "lui a0, %hi(external)"),
+    ] {
+        let report = ban(target, &function(&format!("{code}\nret")));
+        assert_eq!(report.verdict(), Verdict::RuleFailure, "{code}\n{report:?}");
+        assert_eq!(report.failures.len(), 1, "{code}\n{report:?}");
+    }
+    let clean = function("ret");
+    for line in [
+        ".data\n.quad external",
+        ".data\n.globl external\nexternal: .long 1",
+        ".rodata\n.4byte external-.",
+        ".comm external,4,4",
+        ".globl external",
+        ".set other, external+4",
+        ".cfi_personality 0x9b, external",
+    ] {
+        let report = ban(X86, &format!("{clean}{line}\n"));
+        assert_eq!(report.verdict(), Verdict::RuleFailure, "{line}\n{report:?}");
+    }
+    for line in [
+        "# external",
+        ".ascii \"external\"",
+        ".quad external_too, .Lexternal, f",
+        ".macro m\n.quad external\n.endm",
+    ] {
+        let report = ban(X86, &format!("{clean}.data\n{line}\n"));
+        assert_eq!(report.verdict(), Verdict::Pass, "{line}\n{report:?}");
+    }
+    // These can hide a name.
+    for lines in [
+        ".macro m\n.quad external\n.endm\nm",
+        ".rept 2\n.quad external\n.endr",
+        ".include \"other.s\"",
+        ".text\n.intel_syntax noprefix\nmov eax, offset other",
+    ] {
+        let report = ban(X86, &format!("{clean}.data\n{lines}\n"));
+        assert_eq!(
+            report.verdict(),
+            Verdict::InspectionError,
+            "{lines}\n{report:?}"
+        );
+    }
+}

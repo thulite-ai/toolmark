@@ -36,6 +36,11 @@ impl Sections {
         self.here
     }
 
+    /// The names of all sections so far.
+    pub(super) fn names(&self) -> impl Iterator<Item = &String> {
+        self.named.keys()
+    }
+
     pub(super) fn in_code(&self) -> bool {
         self.known.get(self.here).is_some_and(|(_, code)| *code)
     }

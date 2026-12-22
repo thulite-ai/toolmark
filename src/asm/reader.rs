@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::directives::{Effect, effect};
+use super::directives::{Effect, effect, holds_addresses};
 use super::pieces::{AsmFile, Piece, Place, Target};
 use super::sections::Sections;
 use super::text::{self, Lines};
-use super::{ambiguous_x86, mnemonic_and_rest, slot_symbol};
+use super::{ambiguous_x86, mnemonic_and_rest, names, slot_symbol};
 use crate::model::{Arch, Format, Insn};
 use crate::rules;
 
@@ -331,6 +331,7 @@ impl Reader {
 
     /// `.set name, value` and `name = value`.
     fn assign(&mut self, name: String, value: &str, code: &str) {
+        self.file.mentioned.extend(names::in_expression(value));
         if name == "." {
             let text = format!(
                 "{}: `{code}` leaves bytes in the function that are not decoded as instructions",
@@ -349,15 +350,49 @@ impl Reader {
         }
     }
 
+    /// Notes the symbols that a directive names.
+    fn mention(&mut self, word: &str, rest: &str) {
+        let nth = |nth: usize| rest.split(',').nth(nth).unwrap_or("");
+        let named = match word {
+            ".cfi_personality" => nth(1),
+            ".reloc" => nth(2),
+            ".tlsdesccall" => rest,
+            _ if holds_addresses(word) => rest,
+            _ => "",
+        };
+        self.file.mentioned.extend(names::in_expression(named));
+        let common = match word {
+            ".comm" | ".lcomm" | ".largecomm" | ".tbss" => nth(0),
+            ".zerofill" => nth(2),
+            _ => return,
+        };
+        let common = Some(text::name(common)).filter(|name| !name.is_empty());
+        self.file.common.extend(common);
+    }
+
+    /// The reader leaves out text that can name any symbol.
+    fn unread(&mut self, what: &str) {
+        let text = || format!("{}:{}: {what}", self.file.path, self.line);
+        if self.file.unread.is_none() {
+            self.file.unread = Some(text());
+        }
+    }
+
     fn directive(&mut self, word: &str, rest: &str, code: &str) {
         if self.sections.follow(code) {
             return;
         }
+        self.mention(word, rest);
         match word {
             ".type" => self.declare(rest),
             ".size" => self.size(rest),
             ".globl" | ".global" | ".private_extern" | ".weak" | ".weak_definition" => {
-                self.exported.extend(rest.split(',').map(text::name));
+                let names = rest.split(',').map(text::name);
+                self.exported.extend(names.clone());
+                // An assembler keeps these also when nothing uses them.
+                if matches!(word, ".globl" | ".global") {
+                    self.file.mentioned.extend(names);
+                }
             }
             ".set" | ".equ" | ".equiv" | ".eqv" | ".weakref" => {
                 if let Some((name, value)) = rest.split_once(',') {
@@ -382,6 +417,7 @@ impl Reader {
             }
             ".rept" | ".rep" | ".irp" | ".irpc" => {
                 self.unfollowed(word);
+                self.unread(&format!("`{word}` repeats text that was not read"));
                 self.block = Some((".endr", 1));
             }
             ".endif" => {
@@ -391,6 +427,7 @@ impl Reader {
             ".else" | ".elseif" => self.same_section(),
             _ if word.starts_with(".if") => self.condition(),
             ".include" => {
+                self.unread("`.include` takes in a file that was not read");
                 self.foreign = Some(format!(
                     "{}: `.include` takes in a file that was not read",
                     self.at()
@@ -595,7 +632,17 @@ impl Reader {
             ));
             return;
         }
+        if self.macros.contains(&word.to_ascii_lowercase()) {
+            self.unread(&format!(
+                "`{word}` is a macro, which this reader does not expand"
+            ));
+        } else if self.dialect.is_some() {
+            self.unread("the syntax of the code from here on is not read");
+        }
         if !self.sections.in_code() {
+            let (mnemonic, rest) = mnemonic_and_rest(self.arch, code);
+            let named = names::in_operands(self.arch, &mnemonic, rest);
+            self.file.mentioned.extend(named);
             return;
         }
         let id = self
@@ -649,6 +696,9 @@ impl Reader {
                 quoted: target.starts_with('"'),
                 order: self.order,
             });
+        } else {
+            let named = names::in_operands(self.arch, &mnemonic, &raw);
+            self.file.mentioned.extend(named);
         }
         let (source_file, source_line) = open.source.clone().unzip();
         open.recent.clear();
@@ -683,6 +733,10 @@ impl Reader {
             self.problem(Some(id), text);
         }
         self.file.pieces = self.pieces.into_iter().map(|open| open.piece).collect();
+        // The start of a section is no symbol of its own.
+        for name in self.sections.names() {
+            self.file.mentioned.remove(name);
+        }
         self.file.finish(self.exported);
         self.file
     }

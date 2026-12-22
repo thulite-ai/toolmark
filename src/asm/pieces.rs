@@ -93,6 +93,12 @@ pub(crate) struct AsmFile {
     functions: Vec<usize>,
     /// Reasons why the functions of the file cannot be told.
     pub(super) problems: Vec<String>,
+    /// The symbols that instructions and data name, calls and jumps left out.
+    pub(super) mentioned: BTreeSet<String>,
+    /// The names of memory that `.comm` and its like set aside.
+    pub(super) common: BTreeSet<String>,
+    /// Why the file can name more symbols than these.
+    pub(super) unread: Option<String>,
     /// The names that other files can use.
     exported: BTreeSet<String>,
 }
@@ -120,6 +126,9 @@ impl AsmFile {
             parts: BTreeMap::new(),
             functions: Vec::new(),
             problems: Vec::new(),
+            mentioned: BTreeSet::new(),
+            common: BTreeSet::new(),
+            unread: None,
             exported: BTreeSet::new(),
         }
     }
@@ -325,10 +334,36 @@ impl AsmFile {
         })
     }
 
-    /// Every symbol that an instruction of the file names and the file does not
-    /// define.
+    /// Why the file can name symbols that this reader did not see.
+    pub(crate) fn unread(&self) -> Option<&str> {
+        self.unread.as_deref()
+    }
+
+    /// Every symbol of the file that is no function.
+    pub(crate) fn others(&self) -> impl Iterator<Item = &String> {
+        let names = self.data.iter().chain(self.labels.keys());
+        let names = names.chain(self.values.keys()).chain(&self.common);
+        names.filter(|name| {
+            !name.starts_with(self.private)
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && !self.named.contains_key(*name)
+        })
+    }
+
+    fn defines(&self, name: &str) -> bool {
+        self.named.contains_key(name)
+            || self.data.contains(name)
+            || self.labels.contains_key(name)
+            || self.values.contains_key(name)
+            || self.common.contains(name)
+    }
+
+    /// Every symbol that the file names and does not define.
     pub(crate) fn outside(&self) -> BTreeSet<&str> {
-        let mut names = BTreeSet::new();
+        let mentioned = self.mentioned.iter().map(String::as_str);
+        let mut names: BTreeSet<&str> = mentioned
+            .filter(|name| !name.starts_with(self.private) && !self.defines(name))
+            .collect();
         for (idx, piece) in self.pieces.iter().enumerate() {
             for target in &piece.targets {
                 let from = Place {

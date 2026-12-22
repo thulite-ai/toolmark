@@ -12,6 +12,7 @@
 //! function it is in and never skipped in silence.
 
 mod directives;
+mod names;
 mod pieces;
 mod reader;
 mod sections;

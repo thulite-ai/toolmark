@@ -701,23 +701,29 @@ pub fn inspect_asm(
         read.push(file);
     }
     if !policy.forbid_symbols.is_empty() || !policy.require_symbols.is_empty() {
-        let audited = |raw: &str, defined: bool| AuditedSymbol {
+        let audited = |raw: &str, section: &str| AuditedSymbol {
             raw: raw.to_owned(),
             module: None,
-            section: if defined { ".text" } else { "extern" }.to_owned(),
-            defined,
+            section: section.to_owned(),
+            defined: section != "extern",
             format,
         };
         let names = || candidates.iter().flat_map(|candidate| &candidate.raw);
-        let defined: BTreeSet<&str> = names().map(|name| plain_target(name)).collect();
-        let mut symbols: Vec<AuditedSymbol> = names().map(|name| audited(name, true)).collect();
+        let others = || read.iter().flat_map(asm::AsmFile::others);
+        let defined = names().chain(others()).map(|name| plain_target(name));
+        let defined: BTreeSet<&str> = defined.collect();
+        let mut symbols: Vec<AuditedSymbol> = names().map(|name| audited(name, ".text")).collect();
+        symbols.extend(others().map(|name| audited(name, "data or label")));
         for file in &read {
             let outside = file.outside().into_iter();
             symbols.extend(
                 outside
                     .filter(|name| !defined.contains(plain_target(name)))
-                    .map(|name| audited(name, false)),
+                    .map(|name| audited(name, "extern")),
             );
+            report.errors.extend(file.unread().map(|text| {
+                format!("{text}, so artifact symbol-closure rules cannot be verified")
+            }));
         }
         audit_symbol_closure(policy, &symbols, "assembly", &mut report);
     }
