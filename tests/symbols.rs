@@ -665,3 +665,35 @@ fn damaged_headers_do_not_keep_the_reader_busy() {
         .expect_exit(2)
         .expect_text("lies outside the file");
 }
+
+/// Puts one archive member behind the others.
+fn add_member(library: &mut Vec<u8>, name: &str, content: &[u8]) {
+    library.resize(library.len().next_multiple_of(2), b'\n');
+    library.extend_from_slice(&archive(name, content)[8..]);
+}
+
+#[test]
+fn only_the_index_of_an_archive_is_left_out() {
+    let dir = scratch("symbols-index");
+    let object = elf(X86_64, &[("wanted", GLOBAL, 0x10)], &[0x10]);
+    let first = elf(X86_64, &[("f", GLOBAL, 0x10)], &[0x10]);
+    for index in [
+        "__.SYMDEF",
+        "__.SYMDEF SORTED",
+        "__.SYMDEF_64",
+        "/",
+        "/SYM64/",
+    ] {
+        let mut library = archive(index, &[0; 8]);
+        add_member(&mut library, "a.o/", &object);
+        let path = save(&dir, "index.a", &library);
+        expect_found(&path, &["wanted"], &["f"]);
+    }
+    // An index is the first member and has one of those names.
+    for name in ["__.SYMDEF_x.o/", "__.SYMDEF/", "__.SYMDEF"] {
+        let mut library = archive("a.o/", &first);
+        add_member(&mut library, name, &object);
+        let path = save(&dir, "object.a", &library);
+        expect_found(&path, &["wanted", "f"], &["g"]);
+    }
+}

@@ -293,18 +293,24 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
             ));
             break;
         };
+        let is_first = pos == 8;
         pos = end.saturating_add(size % 2);
         if name == "//" {
             long_names = member;
         }
+        // Symbol indexes and name tables: `/`, `//`, `/SYM64/` and `/<...>/`.
+        let is_table = matches!(name.as_str(), "/" | "//" | "/SYM64/") || name.starts_with("/<");
         let (name, content) = archive_member(&name, long_names, member);
-        // Symbol indexes and name tables: `/`, `//`, `/SYM64/`, `/<...>/`
-        // and `__.SYMDEF`. `rustc` stores its metadata as `lib.rmeta`, on some
-        // targets outside any object file.
-        let is_index = matches!(name.as_str(), "/" | "//" | "/SYM64")
-            || name.starts_with("/<")
-            || name.starts_with("__.SYMDEF");
-        if is_index || (name == "lib.rmeta" && content.starts_with(b"rust")) {
+        // On BSD and macOS the index is the first member. Its names could also
+        // belong to an object file further on.
+        let is_index = matches!(
+            name.as_str(),
+            "__.SYMDEF" | "__.SYMDEF SORTED" | "__.SYMDEF_64" | "__.SYMDEF_64 SORTED"
+        );
+        // `rustc` stores its metadata as `lib.rmeta`, on some targets outside
+        // any object file.
+        let is_metadata = name == "lib.rmeta" && content.starts_with(b"rust");
+        if is_table || (is_index && is_first) || is_metadata {
             continue;
         }
         let parsed = if universal && universal::is_universal(content) {
@@ -313,6 +319,9 @@ fn parse_archive(bytes: &[u8], gaps: &mut Gaps, universal: bool) -> BinarySymbol
             parse_object(content, gaps)
         };
         let Some(parsed) = parsed else {
+            if is_index {
+                continue;
+            }
             let what = if content.starts_with(b"BC\xc0\xde")
                 || content.starts_with(b"\xde\xc0\x17\x0b")
             {
