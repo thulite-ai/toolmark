@@ -167,6 +167,20 @@ const SWITCHES: [&str; 8] = [
     "--version",
 ];
 
+/// The options that take one.
+const SETTINGS: [&str; 10] = [
+    "--compiler-provenance",
+    "--evidence",
+    "--forbid-symbol",
+    "--format",
+    "--html",
+    "--objdump",
+    "--policy",
+    "--report",
+    "--require-symbol",
+    "--target",
+];
+
 enum Parsed {
     Run(Box<Options>),
     Print(String),
@@ -738,24 +752,46 @@ fn write_receipt(path: &Path, receipt: Evidence) -> bool {
 }
 
 /// A command line that is refused inspects nothing, so a receipt from an earlier run must not
-/// stand in for this one. Any other file is left alone, such as the receipt of another tool:
-/// these words may name anything.
+/// stand in for this one. Any other file is left alone, such as the receipt of another tool or
+/// a file that another word names: these words may name anything.
 fn refuse(program: &str, args: &[String], message: &str) -> ExitCode {
     eprint_line(&format!("INSPECTION ERROR: {}", one_line(message)));
     eprint_line(&format!(
         "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
     ));
-    let mut words = args.iter();
+    let mut receipts = Vec::new();
+    let mut others = vec!["toolmark.toml"];
+    let mut words = args.iter().map(String::as_str).peekable();
     while let Some(word) = words.next() {
-        let path = match word.strip_prefix("--evidence") {
-            Some("") => words.next().map(String::as_str),
-            Some(rest) => rest.strip_prefix('='),
-            None => None,
+        if word == "--" {
+            others.extend(words.by_ref());
+        }
+        let (flag, value) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+            _ => (word, None),
         };
-        if let Some(path) = path.map(Path::new)
-            && path.is_file()
+        if !SETTINGS.contains(&flag) {
+            others.push(word);
+        } else if let Some(value) = value.or_else(|| words.next_if(|next| !next.starts_with("--")))
+        {
+            if flag == "--evidence" {
+                receipts.push(value);
+            } else {
+                others.push(value);
+            }
+        }
+    }
+    let others: Vec<PathBuf> = others
+        .iter()
+        .filter_map(|path| file_id(Path::new(path)))
+        .collect();
+    for path in receipts.into_iter().map(Path::new) {
+        if path.is_file()
+            && !file_id(path).is_some_and(|file| others.contains(&file))
             && std::fs::read_to_string(path).is_ok_and(|old| {
-                old.contains("\"schema\": \"thulite-evidence-v1\",\n  \"tool\": \"toolmark\"")
+                old.starts_with(
+                    "{\n  \"schema\": \"thulite-evidence-v1\",\n  \"tool\": \"toolmark\"",
+                )
             })
         {
             let mut receipt = Evidence::new("check");

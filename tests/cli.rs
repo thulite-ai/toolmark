@@ -83,6 +83,23 @@ fn a_refused_command_line_retires_an_older_receipt() {
         gate(&["asm", "--no-such-flag", "--evidence", path]).expect_exit(2);
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
+    // They can name one file twice, also as an input.
+    let good = ["asm", "--policy", &policy, "--target", X86, &inline, &clean];
+    gate(&good).expect_exit(0);
+    for refused in [
+        &["compare", path, "--evidence", path][..],
+        &["compare", "--typo", "--", "--evidence", path],
+        &["asm", "--typo", "--policy", path, "--evidence", path],
+    ] {
+        gate(refused).expect_exit(2);
+        stored("pass");
+    }
+    // This header is not at the start, so the file is no receipt.
+    let header = "  \"schema\": \"thulite-evidence-v1\",\n  \"tool\": \"toolmark\"\n";
+    let text = format!("/*\n{{\n{header}*/\n{CLEAN}");
+    let source = write(&dir, "header.s", &text);
+    gate(&["asm", "--no-such-flag", "--evidence", &source]).expect_exit(2);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), text);
 }
 
 #[test]
