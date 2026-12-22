@@ -6,6 +6,7 @@
     reason = "these macros panic when a write fails"
 )]
 
+use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -569,6 +570,23 @@ fn eprint_line(line: &str) {
     let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
+/// Runs the program on its arguments as the system gives them. One that is
+/// not UTF-8 is an inspection error. See [`run`].
+#[must_use = "the exit code says how the run ended"]
+pub fn run_os(program: &str, args: &[OsString]) -> ExitCode {
+    let words: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_str().unwrap_or_default().to_owned())
+        .collect();
+    match args.iter().find(|arg| arg.to_str().is_none()) {
+        Some(bad) => {
+            let message = format!("argument `{}` is not valid UTF-8", bad.to_string_lossy());
+            refuse(&one_line(program), &words, &message)
+        }
+        None => run(program, &words),
+    }
+}
+
 /// Runs the program on `args` (without the program name) and returns its
 /// exit code. `program` is the name to show in messages.
 #[must_use = "the exit code says how the run ended"]
@@ -585,14 +603,7 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
             };
         }
         Ok(Parsed::Run(options)) => options,
-        Err(message) => {
-            eprint_line(&format!("INSPECTION ERROR: {}", one_line(&message)));
-            eprint_line(&format!(
-                "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
-            ));
-            retire_receipts(args, &message);
-            return ExitCode::from(EXIT_INSPECTION_ERROR);
-        }
+        Err(message) => return refuse(&program, args, &message),
     };
     let mut receipt = Evidence::new(match options.command {
         Command::Compare => "compare",
@@ -655,7 +666,11 @@ fn write_receipt(path: &Path, receipt: Evidence) -> bool {
 
 /// A command line that is refused inspects nothing, so a receipt from an earlier run must not
 /// stand in for this one. Any other file is left alone: these words may name anything.
-fn retire_receipts(args: &[String], message: &str) {
+fn refuse(program: &str, args: &[String], message: &str) -> ExitCode {
+    eprint_line(&format!("INSPECTION ERROR: {}", one_line(message)));
+    eprint_line(&format!(
+        "Nothing was inspected. Run `{program} --help` for usage. (exit {EXIT_INSPECTION_ERROR})"
+    ));
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let path = match word.strip_prefix("--evidence") {
@@ -672,6 +687,7 @@ fn retire_receipts(args: &[String], message: &str) {
             write_receipt(path, receipt);
         }
     }
+    ExitCode::from(EXIT_INSPECTION_ERROR)
 }
 
 #[cfg(test)]

@@ -81,6 +81,34 @@ fn a_refused_command_line_retires_an_older_receipt() {
     assert_eq!(std::fs::read_to_string(&clean).unwrap(), CLEAN);
 }
 
+/// A folder can hold a file whose name is not UTF-8, and `*.s` passes it on.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_utf8_is_an_inspection_error() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = scratch("cli-not-utf8");
+    let evidence = dir.join("evidence.json");
+    std::fs::write(&evidence, r#"{"schema": "thulite-evidence-v1"}"#).unwrap();
+    for bin in [
+        env!("CARGO_BIN_EXE_toolmark"),
+        env!("CARGO_BIN_EXE_cargo-toolmark"),
+    ] {
+        let out = Command::new(bin)
+            .args(["asm", "--evidence", evidence.to_str().unwrap()])
+            .arg(std::ffi::OsStr::from_bytes(b"caf\xe9.s"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(
+            err.contains("argument `caf\u{fffd}.s` is not valid UTF-8"),
+            "{err}"
+        );
+        let text = std::fs::read_to_string(&evidence).unwrap();
+        assert!(text.contains("\"outcome\": \"unknown\""), "{text}");
+    }
+}
+
 /// An answer that cannot be stored must not pass, and `| head` must not change the verdict.
 #[cfg(target_os = "linux")]
 #[test]
