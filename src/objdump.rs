@@ -258,6 +258,12 @@ fn leading_address(text: &str) -> Option<u64> {
     hex(word.strip_prefix("0x")?)
 }
 
+/// Whether a line holds only a prefix. LLVM prints `lock`, `xacquire` and
+/// `xrelease` on a line of their own, before the instruction they belong to.
+fn lone_prefix(mnemonic: &str, operands: &str) -> bool {
+    operands.is_empty() && mnemonic.split(' ').all(crate::asm::x86_prefix)
+}
+
 /// Parses one instruction line, `<address>: <bytes>\t<mnemonic>\t<operands>`.
 fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
     let (address, rest) = line.trim_start().split_once(':')?;
@@ -305,7 +311,10 @@ fn instruction_line(line: &str, arch: Arch, format: Format) -> Option<Decoded> {
         .map_or((text.as_str(), ""), |(code, comment)| (code, comment));
     let (mut mnemonic, rest) = crate::asm::mnemonic_and_rest(arch, code);
     let (operands, target_note) = trailing_note(rest);
-    if arch == Arch::X86_64 && crate::asm::ambiguous_x86(&mnemonic, operands) {
+    if arch == Arch::X86_64
+        && !lone_prefix(&mnemonic, operands)
+        && crate::asm::ambiguous_x86(&mnemonic, operands)
+    {
         mnemonic.insert_str(0, "<unrecognized prefix> ");
     }
     let target_address = (target_note.is_some()
@@ -395,6 +404,26 @@ struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
+    /// Takes the next instruction, together with a prefix that was on the line
+    /// before it.
+    fn push(&mut self, mut insn: Decoded) {
+        match self.pending.take() {
+            Some(prefix)
+                if lone_prefix(&prefix.mnemonic, &prefix.operands)
+                    && prefix.address.saturating_add(prefix.len) == insn.address =>
+            {
+                insn.address = prefix.address;
+                insn.len = insn.len.saturating_add(prefix.len);
+                insn.mnemonic = format!("{} {}", prefix.mnemonic, insn.mnemonic);
+            }
+            before => {
+                self.pending = before;
+                self.flush();
+            }
+        }
+        self.pending = Some(insn);
+    }
+
     fn flush(&mut self) {
         let Some(insn) = self.pending.take() else {
             return;
@@ -419,7 +448,8 @@ impl Sweep<'_> {
         let undecoded = insn.mnemonic.starts_with('<')
             || insn.mnemonic.starts_with('(')
             || insn.mnemonic.starts_with('.')
-            || insn.mnemonic.is_empty();
+            || insn.mnemonic.is_empty()
+            || lone_prefix(&insn.mnemonic, &insn.operands);
         for &idx in &self.active {
             let Some(dump) = self.dumps.get_mut(idx) else {
                 continue;
@@ -520,6 +550,8 @@ pub fn parse_disassembly(
             continue;
         }
         if is_symbol_header(line) {
+            // A function starts here, so a prefix before it is not one of its own.
+            sweep.flush();
             current_source = None;
             continue;
         }
@@ -532,8 +564,7 @@ pub fn parse_disassembly(
                 insn.source_file = Some(src_file.clone());
                 insn.source_line = Some(*src_line);
             }
-            sweep.flush();
-            sweep.pending = Some(insn);
+            sweep.push(insn);
         } else if let Some(reloc) = relocation_line(line)
             && let Some(pending) = sweep.pending.as_mut()
         {
@@ -863,6 +894,49 @@ mod tests {
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[&0x4ba70], "memset");
         assert_eq!(slots[&0x4ba78], "bzero");
+    }
+
+    #[test]
+    fn a_prefix_on_its_own_line_belongs_to_the_next_instruction() {
+        let listing = "\nbin:\tfile format elf64-x86-64\n\nDisassembly of section .text:\n\n\
+0000000000000000 <f>:\n\
+       0: f2                           \txacquire\n\
+       1: f0                           \tlock\n\
+       2: 83 07 01                     \taddl\t$0x1, (%rdi)\n\
+       5: f0                           \tlock\n\
+       6: 0f b1 0f                     \tcmpxchgl\t%ecx, (%rdi)\n\
+       9: c3                           \tretq\n\
+       a: f0                           \tlock\n\n\
+000000000000000b <g>:\n\
+       b: 83 07 01                     \taddl\t$0x1, (%rdi)\n\
+       e: f0                           \tlock\n";
+        let range = |start, end| Range {
+            member: String::new(),
+            section: ".text".into(),
+            start,
+            end: Some(end),
+        };
+        let ranges = [range(0, 10), range(0, 11), range(11, 15)];
+        let dumps = parse_disassembly(listing.as_bytes(), &ranges).unwrap();
+        let read: Vec<_> = dumps[0]
+            .insns
+            .iter()
+            .map(|insn| (insn.address, insn.len, insn.mnemonic.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (0, 5, "xacquire lock addl"),
+                (5, 4, "lock cmpxchgl"),
+                (9, 1, "retq")
+            ]
+        );
+        assert_eq!(dumps[0].problems, [] as [String; 0]);
+        // Without an instruction behind it, a prefix is not decoded.
+        for (dump, at) in [(&dumps[1], "0xa"), (&dumps[2], "0xe")] {
+            assert_eq!(dump.problems.len(), 1, "{:?}", dump.problems);
+            assert!(dump.problems[0].contains(&format!("1 byte at {at} did not decode")));
+        }
     }
 
     const X86: &str = "\nbin:\tfile format elf64-x86-64\n\nDisassembly of section .text:\n\n\
