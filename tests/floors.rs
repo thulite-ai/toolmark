@@ -551,3 +551,14 @@ fn a_zero_written_to_one_lane_leaves_the_rest_unknown() {
         16
     );
 }
+
+#[test]
+fn a_sign_extended_index_can_point_back_into_the_wipe() {
+    // `x2 + sxtw(w1)` is `x0 + 8 - 8`: the store lands on arg0[0..8).
+    let body = "stp xzr, xzr, [x0]\nadd x2, x0, #8\nmov w1, #-8\nstr x3, [x2, w1, sxtw]\nret";
+    assert_eq!(counted(ARM, "arg0", body), 8);
+    assert!(!passes(ARM, "arg0", 16, body));
+    // An unsigned extension of the same register is 4 GiB away.
+    let far = "stp xzr, xzr, [x0]\nadd x2, x0, #8\nmov w1, #-8\nstr x3, [x2, w1, uxtw]\nret";
+    assert_eq!(counted(ARM, "arg0", far), 16);
+}

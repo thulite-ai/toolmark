@@ -2139,9 +2139,20 @@ fn a64_addr(st: &State, mem: &str, post: Option<&str>) -> (Addr, Option<(String,
                 }
                 _ => None,
             };
+            let kind = rest
+                .first()
+                .and_then(|ext| ext.split_whitespace().next())
+                .unwrap_or("lsl");
             match (a64_read(st, reg), shift) {
                 (Some(Val::Const(c)), Some(s)) if (0..8).contains(&s) => {
-                    c.cast_signed().checked_mul(1_i64 << s)
+                    // `sxtw` and `uxtw` take only the low 32 bits of the index.
+                    let low = u32::try_from(c & mask(4)).unwrap_or(0);
+                    let index = match kind {
+                        "sxtw" => i64::from(low.cast_signed()),
+                        "uxtw" => i64::from(low),
+                        _ => c.cast_signed(),
+                    };
+                    index.checked_mul(1_i64 << s)
                 }
                 _ => None,
             }

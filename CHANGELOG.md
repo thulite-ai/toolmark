@@ -5,6 +5,7 @@
 ### Fixed
 
 - AArch64 `mov v0.s[1], wzr` and other single-lane moves no longer mark the whole vector register as zero. A later `str q0` could count 16 zero bytes when only 4 were written.
+- AArch64 register-offset addresses with `sxtw` now sign-extend the index. A negative index held in a `w` register was read as a large positive offset, so a store that overwrote wiped bytes was not seen.
 
 ## 0.3.2 · 2026-12-19
 
