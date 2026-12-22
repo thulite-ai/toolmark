@@ -16,7 +16,7 @@ pub(crate) use self::imports::tests::library;
 pub(crate) use self::imports::{CodeMap, code_map};
 pub(crate) use self::thin::fill_thin_archive;
 pub(crate) use self::universal::programs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Arch, Format, InputKind, coff_header};
 use crate::report::count;
@@ -1488,9 +1488,12 @@ impl<'a> Wasm<'a> {
         Some(())
     }
 
-    fn import(&mut self) -> Option<BinarySymbol> {
+    /// Counts an imported function in `functions`.
+    fn import(&mut self, functions: &mut WasmFunctions) -> Option<BinarySymbol> {
         let (module, name) = (self.name()?, self.name()?);
-        match self.byte()? {
+        let kind = self.byte()?;
+        functions.imported = functions.imported.saturating_add(u32::from(kind == 0));
+        match kind {
             0 => self.skip_number()?, // function type
             1 => {
                 self.skip_value_type()?;
@@ -1515,22 +1518,32 @@ impl<'a> Wasm<'a> {
         })
     }
 
-    fn export(&mut self) -> Option<BinarySymbol> {
+    fn export(&mut self, functions: &mut WasmFunctions) -> Option<BinarySymbol> {
         let name = self.name()?;
-        self.byte()?; // kind
-        self.skip_number()?;
+        if self.byte()? == 0 {
+            functions.exported.insert(self.number()?);
+        } else {
+            self.skip_number()?;
+        }
         Some(wasm_defined(name, "export"))
     }
 
-    fn function_name(&mut self) -> Option<BinarySymbol> {
-        self.skip_number()?; // function index
-        Some(wasm_defined(self.name()?, "name"))
+    fn function_name(&mut self, functions: &mut WasmFunctions) -> Option<BinarySymbol> {
+        let (function, name) = (self.number()?, self.name()?);
+        if !name.is_empty() {
+            functions.named.insert(function);
+        }
+        Some(wasm_defined(name, "name"))
     }
 
     /// An entry of the symbol table in an object file's `linking` section.
     /// Some have no name of their own: an undefined symbol takes the name of
     /// its import, and a section has none.
-    fn linking_symbol(&mut self, symbols: &mut Vec<BinarySymbol>) -> Option<()> {
+    fn linking_symbol(
+        &mut self,
+        symbols: &mut Vec<BinarySymbol>,
+        functions: &mut WasmFunctions,
+    ) -> Option<()> {
         const UNDEFINED: u32 = 0x10;
         const EXPLICIT_NAME: u32 = 0x40;
         let kind = self.byte()?;
@@ -1539,8 +1552,12 @@ impl<'a> Wasm<'a> {
         let name = match kind {
             // function, global, tag, table
             0 | 2 | 4 | 5 => {
-                self.skip_number()?;
-                (defined || flags & EXPLICIT_NAME != 0).then(|| self.name())
+                let index = self.number()?;
+                let name = (defined || flags & EXPLICIT_NAME != 0).then(|| self.name());
+                if kind == 0 && matches!(&name, Some(Some(name)) if !name.is_empty()) {
+                    functions.named.insert(index);
+                }
+                name
             }
             // data: the segment, offset and size follow the name
             1 => {
@@ -1566,6 +1583,30 @@ impl<'a> Wasm<'a> {
             });
         }
         Some(())
+    }
+}
+
+/// Which functions of a WebAssembly module have a name. They are numbered, the
+/// imported ones first.
+#[derive(Default)]
+struct WasmFunctions {
+    imported: u32,
+    defined: u32,
+    exported: BTreeSet<u32>,
+    named: BTreeSet<u32>,
+}
+
+impl WasmFunctions {
+    /// How many of the functions that only the module itself can call have no
+    /// name, and how many there are.
+    fn unnamed(&self) -> (usize, usize) {
+        let end = self.imported.saturating_add(self.defined);
+        let exported = self.exported.range(self.imported..end).count();
+        let named = self.named.range(self.imported..end);
+        let named = named.filter(|idx| !self.exported.contains(idx)).count();
+        let all = usize::try_from(self.defined).unwrap_or(usize::MAX);
+        let internal = all.saturating_sub(exported);
+        (internal.saturating_sub(named), internal)
     }
 }
 
@@ -1603,6 +1644,7 @@ fn wasm_entries<'a>(
 fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
     let mut symbols = Vec::new();
     let mut internal_names = false;
+    let mut functions = WasmFunctions::default();
     let mut file = Wasm { rest: sections };
     while let Some(id) = file.byte() {
         let Some(payload) = file.number().and_then(|len| file.take(len)) else {
@@ -1614,11 +1656,15 @@ fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
         let mut section = Wasm { rest: payload };
         match id {
             2 => wasm_entries(section, "import", gaps, |entry| {
-                symbols.push(entry.import()?);
+                symbols.push(entry.import(&mut functions)?);
                 Some(())
             }),
+            3 => match section.number() {
+                Some(count) => functions.defined = count,
+                None => gaps.skipped("WebAssembly function list has no readable length".to_owned()),
+            },
             7 => wasm_entries(section, "export", gaps, |entry| {
-                symbols.push(entry.export()?);
+                symbols.push(entry.export(&mut functions)?);
                 Some(())
             }),
             0 => {
@@ -1643,10 +1689,10 @@ fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
                     internal_names = true;
                     wasm_entries(Wasm { rest }, "symbol name", gaps, |entry| {
                         if wanted == 1 {
-                            symbols.push(entry.function_name()?);
+                            symbols.push(entry.function_name(&mut functions)?);
                             Some(())
                         } else {
-                            entry.linking_symbol(&mut symbols)
+                            entry.linking_symbol(&mut symbols, &mut functions)
                         }
                     });
                 }
@@ -1654,7 +1700,13 @@ fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
             _ => {}
         }
     }
-    if !internal_names {
+    let (unnamed, internal) = functions.unnamed();
+    if internal_names && unnamed > 0 && unnamed < internal {
+        gaps.limits.push(format!(
+            "WebAssembly module does not name {unnamed} of its {}; symbol closure does not cover those",
+            count(internal, "internal function")
+        ));
+    } else if !internal_names || unnamed > 0 {
         gaps.nameless(
             "WebAssembly module has no function names (stripped); symbol closure audited imports and exports only and does not cover internal functions"
                 .to_owned(),
@@ -2281,6 +2333,23 @@ mod tests {
         assert!(notes(&stripped)[0].contains("no function names"));
         let named = wasm_module(&[(0, b"\x04name\x01\x04\x01\x00\x01a")]);
         assert_eq!(notes(&named), Vec::<String>::new());
+        // Two functions of its own, one of them exported. A list of names that is
+        // empty, or has an empty name, names nothing.
+        let own = |names: &[u8]| {
+            wasm_module(&[
+                (3, b"\x02\x00\x00"),
+                (7, b"\x01\x05entry\x00\x00"),
+                (0, &[b"\x04name\x01".as_slice(), names].concat()),
+            ])
+        };
+        for names in [
+            b"\x01\x00".as_slice(),
+            b"\x04\x01\x00\x01e",
+            b"\x03\x01\x01\x00",
+        ] {
+            assert!(notes(&own(names))[0].contains("no function names"));
+        }
+        assert_eq!(notes(&own(b"\x04\x01\x01\x01h")), Vec::<String>::new());
         // One note for an archive of stripped modules.
         let both = archive(&[("a.o/", &stripped), ("b.o/", &stripped)]);
         assert_eq!(notes(&both).len(), 1);
