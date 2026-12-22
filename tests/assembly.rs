@@ -356,3 +356,28 @@ fn a_table_marked_as_data_is_not_part_of_the_code() {
     let before = format!("_f:\n\tjmp LBB0_9\nLBB0_9:\n{table}\tretq\n");
     errs(apple, &before, "goes to a place that cannot be told");
 }
+
+#[test]
+fn a_private_function_of_another_file_is_not_the_one_that_is_called() {
+    let policy = "version=1\n[[symbol]]\nname='f'\nforbid_division=true\nfollow_calls=true\n";
+    let policy = Policy::parse(policy.as_bytes()).unwrap();
+    let judge = |files: &[&str]| {
+        let files = (0..).zip(files);
+        let files = files.map(|(nth, text)| (format!("{nth}.s"), text.as_bytes().to_vec()));
+        let files: Vec<_> = files.collect();
+        inspect_asm(&policy, "policy", X86, &files).unwrap()
+    };
+    let g = ".text\n.type g,@function\ng: ret\n.size g,.-g\n";
+    let public = format!(".globl g\n{g}");
+    for call in ["call g", "call g@PLT", "call *g@GOTPCREL(%rip)"] {
+        let f = function(&format!("{call}\nret"));
+        for files in [&[f.as_str(), &public][..], &[&format!("{f}{g}"), g]] {
+            let report = judge(files);
+            assert_eq!(report.verdict(), Verdict::Pass, "{files:?}\n{report:?}");
+        }
+        let report = judge(&[&f, g]);
+        assert_eq!(report.verdict(), Verdict::RuleFailure, "{report:?}");
+        let detail = &report.failures[0].detail;
+        assert!(detail.contains("unchecked external helper `g`"), "{detail}");
+    }
+}

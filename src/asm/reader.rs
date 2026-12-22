@@ -644,7 +644,7 @@ impl Reader {
             self.problem(Some(id), text);
         }
         self.file.pieces = self.pieces.into_iter().map(|open| open.piece).collect();
-        self.file.finish(&self.exported);
+        self.file.finish(self.exported);
         self.file
     }
 }

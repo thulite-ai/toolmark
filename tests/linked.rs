@@ -945,6 +945,60 @@ fn a_call_from_one_object_to_another() {
     assert_eq!(followed(&report), ["f -> g: FAILED (ambiguous callee)"]);
 }
 
+#[test]
+fn a_private_function_of_another_object_is_not_the_one_that_is_called() {
+    let caller = "Disassembly of section .text:\n\n0000000000000000 <f>:\n\
+                  0: e8 00 00 00 00 \tcallq\t0x5 <f+0x5>\n\
+                  \t\t0000000000000001:  R_X86_64_PLT32\tg-0x4\n   5: c3 \tretq\n";
+    let outside = "0000000000000000 g     F .text\t0000000000000006 f\n\
+                  0000000000000000         *UND*\t0000000000000000 g\n";
+    let other = "Disassembly of section .text:\n\n0000000000000000 <g>:\n   0: c3 \tretq\n";
+    for (scope, want) in [
+        ("g", "f -> g (depth 1): ok"),
+        ("l", "f -> g: FAILED (unchecked external helper)"),
+    ] {
+        let symbols = format!("0000000000000000 {scope}     F .text\t0000000000000001 g\n");
+        let members = [("one.o", outside, caller), ("two.o", &symbols, other)];
+        let report = inspect(
+            X86,
+            InputKind::StaticArchive,
+            FOLLOW,
+            &archive(ELF, &members),
+        );
+        assert_eq!(followed(&report), [want], "{report:?}");
+    }
+    // The two objects joined into one: the symbols of both stay.
+    let symbols = "0000000000000000 g     F .text\t0000000000000006 f\n\
+                   0000000000000006 l     F .text\t0000000000000001 g\n\
+                   0000000000000000         *UND*\t0000000000000000 g\n";
+    let code = format!("{caller}\n0000000000000006 <g>:\n   6: c3 \tretq\n");
+    let report = inspect(
+        X86,
+        OBJECT,
+        FOLLOW,
+        &archive(ELF, &[("one.o", symbols, &code)]),
+    );
+    let external = "f -> g: FAILED (unchecked external helper)";
+    assert_eq!(followed(&report), [external], "{report:?}");
+}
+
+#[test]
+fn a_call_through_a_slot_reaches_the_own_function_of_an_object() {
+    let symbols = "0000000000000000 g     F .text\t0000000000000007 f\n\
+                   0000000000000007 l     F .text\t0000000000000001 g\n";
+    let code = "Disassembly of section .text:\n\n0000000000000000 <f>:\n\
+                0: ff 15 00 00 00 00 \tcallq\t*(%rip)\n\
+                \t\t0000000000000002:  R_X86_64_GOTPCRELX\tg-0x4\n   6: c3 \tretq\n\n\
+                0000000000000007 <g>:\n   7: c3 \tretq\n";
+    let report = inspect(
+        X86,
+        OBJECT,
+        FOLLOW,
+        &archive(ELF, &[("one.o", symbols, code)]),
+    );
+    assert_eq!(followed(&report), ["f -> g (depth 1): ok"], "{report:?}");
+}
+
 /// Two sections of one ELF file, each with its symbols and its code.
 fn two_sections(sections: [(&str, &str, &str); 2]) -> String {
     let mut text = format!("probe:\tfile format {ELF}\n\nSYMBOL TABLE:\n");

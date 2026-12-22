@@ -91,8 +91,8 @@ pub(crate) struct AsmFile {
     parts: BTreeMap<String, Vec<usize>>,
     /// The pieces that are functions, in the order of the file.
     functions: Vec<usize>,
-    /// The functions that no other file can use.
-    local: BTreeSet<usize>,
+    /// The names that other files can use.
+    exported: BTreeSet<String>,
 }
 
 /// Reads one assembly file. `path` is the name to show in locations.
@@ -117,21 +117,19 @@ impl AsmFile {
             named: BTreeMap::new(),
             parts: BTreeMap::new(),
             functions: Vec::new(),
-            local: BTreeSet::new(),
+            exported: BTreeSet::new(),
         }
     }
 
     /// Ties the pieces together once all of them are read. Other files can use
     /// the names in `exported`.
-    pub(super) fn finish(&mut self, exported: &BTreeSet<String>) {
+    pub(super) fn finish(&mut self, exported: BTreeSet<String>) {
+        self.exported = exported;
         self.name_aliases();
         let mut functions = Vec::new();
         for (idx, piece) in self.pieces.iter().enumerate() {
             if !piece.symbol.is_empty() {
                 functions.push(idx);
-            }
-            if !piece.names().any(|name| exported.contains(name)) {
-                self.local.insert(idx);
             }
             for (origin, tie) in split::origins(&piece.symbol) {
                 if tie == Tie::Part {
@@ -294,14 +292,27 @@ impl AsmFile {
         })
     }
 
-    /// Every function, with its names and where it is.
-    pub(crate) fn functions(&self) -> impl Iterator<Item = (usize, Vec<String>, String)> {
+    /// The function that `name` leads to, if no other file can define it.
+    fn own(&self, name: &str) -> Option<usize> {
+        let plain = name.rsplit_once('@').map_or(name, |(name, _)| name);
+        [name, plain].into_iter().find_map(|name| {
+            let piece = self.named.get(self.value_of(name)?)?;
+            (!self.exported.contains(name)).then_some(*piece)
+        })
+    }
+
+    /// Every function, with its names, those that only this file can use, and
+    /// where it is.
+    pub(crate) fn functions(
+        &self,
+    ) -> impl Iterator<Item = (usize, (Vec<String>, Vec<String>), String)> {
         self.functions.iter().filter_map(|&idx| {
             let piece = self.pieces.get(idx)?;
             let instructions = count(piece.insns.len(), "instruction");
+            let private = piece.names().filter(|name| !self.exported.contains(*name));
             Some((
                 idx,
-                piece.names().cloned().collect(),
+                (piece.names().cloned().collect(), private.cloned().collect()),
                 format!("{} ({instructions})", self.lines(idx)),
             ))
         })
@@ -391,6 +402,11 @@ impl AsmFile {
             body.insns.extend(piece.insns.iter().cloned());
             body.barriers = body.barriers.saturating_add(piece.barriers);
             problems.extend(piece.problems.iter().cloned());
+            // A call through a slot, as in `call *f@GOTPCREL(%rip)`.
+            for (at, insn) in piece.insns.iter().enumerate() {
+                let slot = insn.slot_symbol.as_deref().and_then(|name| self.own(name));
+                callees.extend(slot.map(|callee| (shift(&at), callee)));
+            }
             for target in &piece.targets {
                 let at = shift(&target.insn);
                 let Some(insn) = body.insns.get_mut(at) else {
@@ -405,7 +421,7 @@ impl AsmFile {
                 let place = match self.goal(from, target) {
                     Goal::Label(place) => Some(place),
                     Goal::Function(piece) => {
-                        callee = Some(piece).filter(|piece| self.local.contains(piece));
+                        callee = self.own(&target.text);
                         // Only a part of this function can be here.
                         let part = piece != root && !call;
                         part.then_some(Place { piece, index: 0 })

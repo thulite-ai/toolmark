@@ -23,8 +23,8 @@ pub(super) struct Function<'a> {
     pub(super) names: Vec<&'a str>,
     pub(super) range: Range,
     end: End,
-    /// Whether only this file can use its names.
-    local: bool,
+    /// Those of its names that only this file, or this member, can use.
+    pub(super) private: Vec<&'a str>,
     /// Whether the name stands for one of several functions.
     picked: bool,
 }
@@ -687,6 +687,19 @@ impl<'a> Linked<'a> {
         named.get(&(member, name)).map_or(&[], Vec::as_slice)
     }
 
+    /// The function that `name` leads to in one member of an archive, if no other
+    /// member can define it.
+    fn own(&self, member: &str, name: &str) -> Option<usize> {
+        let [_] = self.places_of(member, name)? else {
+            return None;
+        };
+        let [one] = self.named(member, name) else {
+            return None;
+        };
+        let function = self.functions.get(*one)?;
+        function.private.contains(&name).then_some(*one)
+    }
+
     /// Whether `part` belongs to the function `idx` and not to another one of
     /// the same name. The jumps between a function and a part tell, where there
     /// are any.
@@ -787,6 +800,12 @@ impl<'a> Linked<'a> {
                     for insn in code.body.insns.iter_mut().skip(*start) {
                         let _ = write!(insn.at, " in {}", function.range.section);
                     }
+                }
+            }
+            for (at, insn) in piece.insns.iter().enumerate() {
+                let slot = insn.slot_symbol.as_deref().filter(|_| self.relative);
+                if let Some(callee) = slot.and_then(|name| self.own(self.member(*idx), name)) {
+                    code.callees.insert(start.saturating_add(at), callee);
                 }
             }
             for (at, goal) in &piece.goals {
@@ -900,7 +919,7 @@ impl<'a> Linked<'a> {
             let name = given.or_else(|| function.names.first().copied());
             // The linker may take another definition of a name that other files
             // can use.
-            let exact = !self.relative || function.local;
+            let exact = !self.relative || given.is_none_or(|name| function.private.contains(&name));
             return Ok(Lead::Function(
                 exact.then_some(idx),
                 name.unwrap_or_default().to_owned(),
@@ -1088,19 +1107,29 @@ fn complete(function: &Function<'_>, dump: &RangeDump) -> Result<Vec<u64>, Vec<S
 }
 
 /// The section and the address of each symbol, none for one of another file.
+///
+/// Two files that were joined into one object can leave a function that only one
+/// of them could use, and a call from the other one to a function of the same
+/// name elsewhere. A relocation gives the name alone, so it counts as that call.
 fn places(arch: Arch, table: &SymbolTable) -> BTreeMap<Name<'_>, Vec<(&str, u64)>> {
     let mut places: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut elsewhere = Vec::new();
     for symbol in &table.symbols {
         if objdump::is_mark(arch, symbol) {
             continue;
         }
-        let known = places
-            .entry((symbol.member.as_str(), symbol.name.as_str()))
-            .or_default();
+        let name = (symbol.member.as_str(), symbol.name.as_str());
+        if symbol.section == "*UND*" {
+            elsewhere.push(name);
+        }
+        let known = places.entry(name).or_default();
         let place = (symbol.section.as_str(), symbol.address);
         if !symbol.section.starts_with('*') && !known.contains(&place) {
             known.push(place);
         }
+    }
+    for name in elsewhere {
+        places.insert(name, Vec::new());
     }
     places
 }
@@ -1136,11 +1165,13 @@ fn functions<'a>(arch: Arch, table: &'a SymbolTable, starts: &[u64]) -> Vec<Func
                     end: None,
                 },
                 end: End::Size,
-                local: true,
+                private: Vec::new(),
                 picked: symbol.is_picked,
             });
         group.names.push(&symbol.name);
-        group.local &= symbol.is_local;
+        if symbol.is_local {
+            group.private.push(&symbol.name);
+        }
     }
     for list in addresses.values_mut() {
         list.sort_unstable();

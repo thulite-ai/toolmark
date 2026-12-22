@@ -62,35 +62,63 @@ fn direct_call_sites(arch: Arch, body: &Body) -> Vec<(usize, Option<&str>)> {
     sites
 }
 
-fn find_callee_candidates(
-    candidates: &[Candidate],
+/// The functions that a call from any file can reach by name.
+struct Callees<'c> {
+    candidates: &'c [Candidate],
     format: Format,
-    raw_target: &str,
-) -> Vec<usize> {
-    let plain = plain_target(raw_target);
-    let matching = |matches: &dyn Fn(&Candidate) -> bool| -> Vec<usize> {
-        let all = candidates.iter().enumerate();
-        all.filter(|(_, cand)| matches(cand))
-            .map(|(idx, _)| idx)
-            .collect()
-    };
-    let exact = matching(&|cand| {
-        cand.raw.iter().any(|raw| {
-            let raw = plain_target(raw);
-            raw == plain
-                || (format == Format::MachO
-                    && (raw.strip_prefix('_') == Some(plain)
-                        || plain.strip_prefix('_') == Some(raw)))
-        })
-    });
-    if !exact.is_empty() {
-        return exact;
-    }
-    let target_spellings = spellings(plain, format);
-    matching(&|cand| cand.spellings.iter().any(|s| target_spellings.contains(s)))
+    by_name: BTreeMap<&'c str, BTreeSet<usize>>,
 }
 
-/// Whether the compiler took the code at `target` out of `function`.
+impl<'c> Callees<'c> {
+    fn new(candidates: &'c [Candidate], format: Format) -> Self {
+        let mut by_name: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for (idx, candidate) in candidates.iter().enumerate() {
+            for raw in candidate.public() {
+                by_name.entry(plain_target(raw)).or_default().insert(idx);
+            }
+        }
+        Self {
+            candidates,
+            format,
+            by_name,
+        }
+    }
+
+    /// The functions with the raw name `target`.
+    fn named(&self, target: &str) -> BTreeSet<usize> {
+        let plain = plain_target(target);
+        let mut names = vec![plain.to_owned()];
+        if self.format == Format::MachO {
+            names.extend(plain.strip_prefix('_').map(str::to_owned));
+            names.push(format!("_{plain}"));
+        }
+        let found = names
+            .iter()
+            .filter_map(|name| self.by_name.get(name.as_str()));
+        found.flatten().copied().collect()
+    }
+
+    fn find(&self, target: &str) -> BTreeSet<usize> {
+        let exact = self.named(target);
+        if !exact.is_empty() {
+            return exact;
+        }
+        let wanted = spellings(plain_target(target), self.format);
+        let all = self.candidates.iter().enumerate();
+        all.filter(|(_, candidate)| {
+            candidate.spellings.iter().any(|s| wanted.contains(s))
+                && candidate.public().any(|raw| {
+                    spellings(raw, self.format)
+                        .iter()
+                        .any(|s| wanted.contains(s))
+                })
+        })
+        .map(|(idx, _)| idx)
+        .collect()
+    }
+}
+
+/// Whether the compiler took the code called `target` out of `function`.
 fn split_off(function: &Candidate, target: &str) -> bool {
     let name = plain_target(target);
     split::shared(name)
@@ -134,6 +162,7 @@ pub(super) fn follow(
     roots: &[Root<'_>],
     mut code_of: impl FnMut(usize) -> Result<Code, Vec<String>>,
 ) {
+    let callees = Callees::new(candidates, format);
     let mut emitted_by_candidate: BTreeMap<usize, usize> = BTreeMap::new();
     for root in roots {
         emitted_by_candidate
@@ -152,8 +181,7 @@ pub(super) fn follow(
         };
         let walk = walk(
             report,
-            format,
-            candidates,
+            &callees,
             root,
             name,
             &mut emitted_by_candidate,
@@ -191,14 +219,14 @@ pub(super) fn follow(
 )]
 fn walk(
     report: &mut Report,
-    format: Format,
-    candidates: &[Candidate],
+    callees: &Callees<'_>,
     root: &Root<'_>,
     name: &'static str,
     emitted_by_candidate: &mut BTreeMap<usize, usize>,
     code_of: &mut impl FnMut(usize) -> Result<Code, Vec<String>>,
 ) -> Walk {
     let mut walk = Walk::default();
+    let (candidates, format) = (callees.candidates, callees.format);
     let rule = root.rule;
     let Some(root_shown) = report.symbols.get(root.report).map(|s| s.shown.clone()) else {
         return walk;
@@ -217,6 +245,7 @@ fn walk(
                 continue;
             };
             let site = (cur_shown.as_str(), insn);
+            let exact = code.callees.get(&insn_idx);
             let own = || {
                 let function = candidates.get(cur_idx);
                 target.is_some_and(|target| function.is_some_and(|f| split_off(f, target)))
@@ -253,9 +282,9 @@ fn walk(
                 continue;
             }
 
-            let matches = match code.callees.get(&insn_idx) {
+            let matches: Vec<usize> = match exact {
                 Some(exact) => vec![*exact],
-                None => find_callee_candidates(candidates, format, raw_target),
+                None => callees.find(raw_target).into_iter().collect(),
             };
             let callee_idx = match matches.as_slice() {
                 [one] => *one,

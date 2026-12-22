@@ -102,6 +102,8 @@ impl<'a> Named<'a> {
 struct Candidate {
     /// Its raw names (more than one when several symbols share the code).
     raw: Vec<String>,
+    /// Those of them that only the file or the member it is in can use.
+    private: Vec<String>,
     /// Every spelling a policy may use for any of its names.
     spellings: Vec<String>,
     /// The archive member or the assembly file it is in.
@@ -111,7 +113,12 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn new(raw: Vec<String>, format: Format, home: &str, place: String) -> Self {
+    fn new(
+        (raw, private): (Vec<String>, Vec<String>),
+        format: Format,
+        home: &str,
+        place: String,
+    ) -> Self {
         let mut all: Vec<String> = raw
             .iter()
             .flat_map(|name| spellings(name, format))
@@ -120,6 +127,7 @@ impl Candidate {
         all.dedup();
         Self {
             raw,
+            private,
             spellings: all,
             home: home.to_owned(),
             place,
@@ -133,6 +141,11 @@ impl Candidate {
             .iter()
             .flat_map(|raw| split::origins(raw))
             .map(|(origin, tie)| ((self.home.as_str(), origin), tie))
+    }
+
+    /// The names by which other files can call it.
+    fn public(&self) -> impl Iterator<Item = &String> {
+        self.raw.iter().filter(|raw| !self.private.contains(raw))
     }
 
     /// Its names, each with the place they are unique in.
@@ -675,9 +688,9 @@ pub fn inspect_asm(
             .map_err(|_| format!("{path}: the assembly file is not UTF-8 text"))?;
         let file = asm::read(arch, format, path, text);
         let before = candidates.len();
-        for (piece, raw, place) in file.functions() {
+        for (piece, names, place) in file.functions() {
             functions.push((read.len(), piece));
-            candidates.push(Candidate::new(raw, format, path, place));
+            candidates.push(Candidate::new(names, format, path, place));
         }
         if candidates.len() == before {
             report
@@ -1206,9 +1219,9 @@ fn inspect_linked_text_internal(
         .functions
         .iter()
         .map(|function| {
-            let names = function.names.iter().map(|name| (*name).to_owned());
-            let member = &function.range.member;
-            Candidate::new(names.collect(), format, member, function.place())
+            let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+            let names = (owned(&function.names), owned(&function.private));
+            Candidate::new(names, format, &function.range.member, function.place())
         })
         .collect();
     let pairs = plan(policy, &candidates, &mut report);
