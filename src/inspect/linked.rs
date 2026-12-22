@@ -499,7 +499,7 @@ impl<'a> Linked<'a> {
                 section: (*section).to_owned(),
                 address: address.wrapping_add_signed(addend),
                 // The name of a section says nothing about the code in it.
-                name: Some(name.to_owned()).filter(|_| addend == 0 && name != *section),
+                name: (addend == 0 && name != *section).then(|| name.to_owned()),
                 stub: false,
             }),
             Some(several) => Goal::Unclear(format!(

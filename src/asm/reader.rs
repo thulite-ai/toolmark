@@ -342,7 +342,7 @@ impl Reader {
         }
         let values = self.file.values.entry(name).or_default();
         // In a condition the name can also stand for nothing.
-        let none = Some(String::new()).filter(|_| self.conditions > 0);
+        let none = (self.conditions > 0).then(String::new);
         for value in none.into_iter().chain([text::name(value)]) {
             if !values.contains(&value) {
                 values.push(value);

@@ -119,7 +119,7 @@ pub(super) fn elf_starts(
         let inside = |(start, size): &(u64, u64)| at.checked_sub(*start).is_some_and(|n| n < *size);
         jumps.iter().any(inside)
     };
-    let starts = pairs.chunks_exact(8).map(|pair| {
+    let starts = pairs.as_chunks::<8>().0.iter().map(|pair| {
         let distance = read_u32(pair, 0, le)?.cast_signed();
         Some(address.wrapping_add_signed(i64::from(distance)))
     });

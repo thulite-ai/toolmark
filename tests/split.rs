@@ -197,5 +197,5 @@ fn a_changed_copy_that_no_entry_checks_is_named() {
     assert!(report.warnings[0].contains("`f.constprop.0` is a changed copy of `f`"));
     let report = inspect(X86, "prefix='f'\nforbid_division=true", asm);
     assert_eq!(report.verdict(), Verdict::RuleFailure);
-    assert!(report.warnings.is_empty());
+    assert_eq!(report.warnings, Vec::<String>::new());
 }

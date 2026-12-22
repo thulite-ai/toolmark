@@ -32,7 +32,7 @@ fn words(text: &str) -> Vec<Word> {
             let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
             let (name, tail) = rest.split_at(end.max(first.len_utf8()));
             // `$` in front of a name marks a value on x86-64.
-            let name = Some(name).filter(|_| end > 0).unwrap_or("");
+            let name = if end > 0 { name } else { "" };
             (name.trim_start_matches('$').to_owned(), tail)
         };
         if !name.is_empty() && name != "." && !name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -73,7 +73,7 @@ pub(super) fn in_operands(arch: Arch, mnemonic: &str, operands: &str) -> Vec<Str
             let last = operands.rsplit(',').next().unwrap_or("").trim();
             let loads = matches!(mnemonic, "adr" | "adrp" | "ldr" | "ldrsw" | "prfm");
             let bare = loads && operands.contains(',') && !last.ends_with(']');
-            let bare = in_expression(Some(last).filter(|_| bare).unwrap_or(""));
+            let bare = in_expression(if bare { last } else { "" });
             let marked = words(operands).into_iter().filter(|word| {
                 word.before != '@'
                     && (word.after == '@'

@@ -1047,7 +1047,7 @@ impl<'a> Pe<'a> {
         let start = self.offset(self.u32_at(table, 28)?)?;
         let end = start.checked_add(count.checked_mul(4)?)?;
         let functions: &'a [u8] = self.bytes.get(start..end)?;
-        for (idx, entry) in functions.chunks_exact(4).enumerate() {
+        for (idx, entry) in functions.as_chunks::<4>().0.iter().enumerate() {
             let address = read_u32(entry, 0, true)?;
             if address.checked_sub(rva).is_none_or(|inside| inside >= size) {
                 continue;
@@ -1083,7 +1083,7 @@ impl<'a> Pe<'a> {
         let start = self.offset(self.u32_at(table, 32)?)?;
         let end = start.checked_add(count.checked_mul(4)?)?;
         let names: &'a [u8] = self.bytes.get(start..end)?;
-        for (idx, entry) in names.chunks_exact(4).enumerate() {
+        for (idx, entry) in names.as_chunks::<4>().0.iter().enumerate() {
             let name = read_u32(entry, 0, true).and_then(|rva| self.name(rva));
             let Some(name) = name else {
                 gaps.skipped(format!("PE export {idx} of {count} has no readable name"));
@@ -1345,8 +1345,8 @@ fn pe_directories(header: &[u8]) -> Option<(bool, Vec<(u32, u32)>)> {
         _ => return None,
     };
     let count = usize::try_from(read_u32(header, start.checked_sub(4)?, true)?).ok()?;
-    let entries = header.get(start..)?.chunks_exact(8).take(count);
-    let entry = |e: &[u8]| Some((read_u32(e, 0, true)?, read_u32(e, 4, true)?));
+    let entries = header.get(start..)?.as_chunks::<8>().0.iter().take(count);
+    let entry = |e: &[u8; 8]| Some((read_u32(e, 0, true)?, read_u32(e, 4, true)?));
     Some((wide, entries.filter_map(entry).collect()))
 }
 
@@ -2079,7 +2079,7 @@ mod tests {
         ))
         .unwrap();
         buf[symtab + 24..symtab + 28].copy_from_slice(&999_u32.to_le_bytes());
-        assert!(!problems(&buf).is_empty());
+        assert_ne!(problems(&buf), Vec::<String>::new());
         // Fewer section headers in the file than the header says.
         let mut buf = sample;
         buf[60..62].copy_from_slice(&9_u16.to_le_bytes());
