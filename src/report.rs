@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::json::{Value as Json, field};
+use crate::json::{self, Value as Json, field};
 use crate::model::{Arch, InputKind, Mode};
 use crate::rules::{Check, Finding, WipeCoverage};
 
@@ -1188,41 +1188,23 @@ pub(crate) fn count(n: impl std::fmt::Display, what: &str) -> String {
 }
 
 /// Escape untrusted fields before interpolating them into human-readable lines.
+/// Text that a CI runner would obey as a command in its log is broken by an
+/// escape too.
 pub(crate) fn one_line(text: &str) -> String {
-    let mut out = String::new();
-    for ch in text.chars() {
+    let mut out = String::with_capacity(text.len());
+    // Runners obey `::error::` only at the start of a line. Elsewhere it is a
+    // part of ordinary Rust names such as `a::error::b`.
+    let mut first = true;
+    for (at, ch) in text.char_indices() {
+        let rest = text.get(at..).unwrap_or_default();
+        let command = json::starts_log_command(rest) || (first && rest.starts_with("::"));
+        first &= !ch.is_ascii_graphic();
         match ch {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if crate::json::unsafe_text(c) => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
+            c if command || json::unsafe_text(c) => json::push_escape(&mut out, c),
             c => out.push(c),
-        }
-    }
-    // Keep CI command introducers inert even in viewers that search
-    // within a line instead of matching commands at its start.
-    if !out.contains("::") && !out.contains("##[") {
-        return out;
-    }
-    let lower = out.to_ascii_lowercase();
-    for marker in [
-        "::error",
-        "::warning",
-        "::notice",
-        "::debug",
-        "::group",
-        "::endgroup",
-        "::add-mask",
-        "::stop-commands",
-        "::set-output",
-        "::set-env",
-        "::add-path",
-        "##[",
-    ] {
-        if lower.contains(marker) {
-            return out.replace("::", "\\u003a:").replace("##[", "\\u0023#[");
         }
     }
     out
@@ -1365,7 +1347,22 @@ fn colorize_wipe_bar(line: &str, green: &str, red: &str, reset: &str) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{colorize_text, should_color};
+    use super::{colorize_text, one_line, should_color};
+
+    #[test]
+    fn a_name_is_shown_as_it_is_unless_a_ci_runner_would_obey_it() {
+        for name in [
+            "<mycrate::error::Handler>::debug",
+            "std::group::add-mask",
+            "#[a] ## b # #[c]",
+        ] {
+            assert_eq!(one_line(name), name);
+        }
+        assert_eq!(
+            one_line(" ::error::a ##[add-mask]b #\u{ad}#[c] ##vso[d] ::e"),
+            " \\u003a:error::a \\u0023#[add-mask]b \\u0023\\u00ad#[c] \\u0023#vso[d] ::e"
+        );
+    }
 
     #[test]
     fn colorizer_highlights_verdicts_and_wipe_bars_and_respects_non_tty() {

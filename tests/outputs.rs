@@ -173,10 +173,15 @@ retq
     );
     let text = gate(&["asm", "--policy", &policy, "--target", TARGET, &source]);
     text.expect_exit(1)
-        .expect_text(r"sample\n")
-        .expect_no_text("::error file=")
+        .expect_text(r"sample\n::error file=")
         .expect_text(r"\r\t\u001b\u007f.rs:8");
     assert!(!text.stdout.chars().any(|c| c.is_control() && c != '\n'));
+    assert!(
+        !text
+            .stdout
+            .lines()
+            .any(|line| line.trim().starts_with("::"))
+    );
     let sarif = gate(&[
         "asm", "--format", "sarif", "--target", TARGET, "--policy", &policy, &source,
     ]);
@@ -195,7 +200,7 @@ fn all_controls_are_escaped_even_in_errors_and_metadata() {
     let policy = write(&dir, "p.toml", POLICY);
     let source = write(&dir, "f.s", "f:\nretq\n");
     let ev = dir.join("e.json");
-    let meta = "a\n::warning::xyz\r\t\u{1b}\u{7f}\u{85}\u{9f}\u{61c}\u{200e}\u{2028}\u{2029}\u{202e}\u{2067}";
+    let meta = "a\n::warning::xyz\r\t\u{1b}\u{7f}\u{85}\u{9f}\u{61c}\u{200e}\u{2028}\u{2029}\u{202e}\u{2067}\u{ad}\u{180e}\u{200b}\u{2060}\u{feff}\u{fff9}\u{e0041}";
     let text = gate(&[
         "asm",
         "--policy",
@@ -212,7 +217,7 @@ fn all_controls_are_escaped_even_in_errors_and_metadata() {
     let encoded = fs::read_to_string(&ev).unwrap();
     for c in meta
         .chars()
-        .filter(|c| c.is_control() && *c != '\n' || *c > '\u{ff}')
+        .filter(|c| c.is_control() && *c != '\n' || *c > '\u{9f}')
     {
         assert!(!encoded.contains(c) && !text.stdout.contains(c));
     }
@@ -228,7 +233,8 @@ fn all_controls_are_escaped_even_in_errors_and_metadata() {
     let bad = gate(&["compare", meta, &source]);
     bad.expect_exit(2)
         .expect_no_text("\n::warning")
-        .expect_text(r"\u202e");
+        .expect_text(r"\u202e")
+        .expect_text(r"\u00ad\u180e\u200b\u2060\ufeff\ufff9\udb40\udc41");
 }
 
 #[test]

@@ -108,24 +108,52 @@ pub fn field(key: &str, value: Value) -> (String, Value) {
     (key.to_owned(), value)
 }
 
+/// Control characters, line separators, and characters that hide or reorder text.
 pub(crate) fn unsafe_text(ch: char) -> bool {
     ch.is_control()
-        || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            ch,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
+/// True if `rest` starts a command that a CI runner obeys anywhere in a log
+/// line, such as `##[error]` or `##vso[`. Characters that are not ASCII do not
+/// count, since a runner may skip invisible ones.
+pub(crate) fn starts_log_command(rest: &str) -> bool {
+    rest.strip_prefix('#').is_some_and(|rest| {
+        let mut chars = rest.chars().filter(char::is_ascii);
+        chars.next() == Some('#') && chars.find(|c| !c.is_ascii_alphabetic()) == Some('[')
+    })
+}
+
+/// Appends `ch` as JSON writes it, `\u202e` for example.
+pub(crate) fn push_escape(out: &mut String, ch: char) {
+    for unit in ch.encode_utf16(&mut [0; 2]) {
+        let _ = write!(out, "\\u{unit:04x}");
+    }
 }
 
 /// Appends a JSON-quoted string literal to `out`.
 pub fn push_string(out: &mut String, text: &str) {
     out.push('"');
-    for ch in text.chars() {
+    for (at, ch) in text.char_indices() {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            other if unsafe_text(other) => {
-                let _ = write!(out, "\\u{code:04x}", code = u32::from(other));
-            }
+            other if unsafe_text(other) => push_escape(out, other),
+            '#' if text.get(at..).is_some_and(starts_log_command) => out.push_str("\\u0023"),
             other => out.push(other),
         }
     }
