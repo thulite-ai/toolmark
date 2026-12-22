@@ -548,8 +548,14 @@ fn division_routine(
             return Some(found);
         }
     }
-    insn.operands
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    // The operands of assembly are in lower case, and `shown` has them as written.
+    let written = insn.shown.len().checked_sub(insn.operands.len());
+    let written = written
+        .and_then(|at| insn.shown.get(at..))
+        .filter(|written| written.eq_ignore_ascii_case(&insn.operands))
+        .unwrap_or(&insn.operands);
+    written
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
         .find_map(|token| {
             let token = match format {
                 Format::MachO => token.strip_prefix('_').unwrap_or(token),

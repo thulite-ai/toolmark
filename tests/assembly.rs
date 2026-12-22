@@ -381,3 +381,13 @@ fn a_private_function_of_another_file_is_not_the_one_that_is_called() {
         assert!(detail.contains("unchecked external helper `g`"), "{detail}");
     }
 }
+
+#[test]
+fn a_routine_is_known_by_its_whole_name() {
+    // Data whose name only looks like that of `fmod`.
+    for name in ["FMoD", "fmod.data", "fmod_data"] {
+        passes(X86, &function(&format!("movq {name}(%rip), %rax\nret")));
+    }
+    fails(X86, &function("leaq fmod(%rip), %rax\nret"));
+    fails(X86, &function("movq $__divdi3, %rax\nret"));
+}
