@@ -1,12 +1,16 @@
-//! What a linked Mach-O file says about its code beside the symbol table.
+//! What a linked file says about its code beside the symbol table.
 //!
-//! A call to another file goes to a stub, and the stub jumps through a slot
-//! that the dynamic linker fills. Neither has a name of its own. The indirect
-//! symbol table says which symbol each of them is for.
+//! In a Mach-O file, a call to another file goes to a stub, and the stub jumps
+//! through a slot that the dynamic linker fills. Neither has a name of its own.
+//! The indirect symbol table says which symbol each of them is for.
+//!
+//! The relocations of an ELF file name its slots. For RISC-V, only the place of
+//! a slot tells it from other pointers.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
-use super::{functions, read_name, read_nlist, read_u32, read_u64};
+use super::{elf_sections, functions, read_name, read_nlist, read_u16, read_u32, read_u64};
 use crate::model::Arch;
 
 /// The names behind the calls to other files, and where functions start.
@@ -16,12 +20,38 @@ pub(crate) struct CodeMap {
     pub(crate) imports: BTreeMap<u64, String>,
     /// Where every function starts, also one without a name, in ascending order.
     pub(crate) starts: Vec<u64>,
+    /// The global offset table of a RISC-V file. The relocation of a slot in it
+    /// has the same type as that of any other pointer.
+    pub(crate) table: Range<u64>,
 }
 
-/// Reads the code map of the linked Mach-O file in `bytes`. It is empty for
-/// every other file.
+/// Reads the code map of the linked file in `bytes`.
 pub(crate) fn code_map(bytes: &[u8], arch: Arch) -> CodeMap {
-    read(bytes, arch).unwrap_or_default()
+    match arch {
+        Arch::Riscv64 => CodeMap {
+            table: offset_table(bytes).unwrap_or_default(),
+            ..CodeMap::default()
+        },
+        _ => read(bytes, arch).unwrap_or_default(),
+    }
+}
+
+/// Where the section `.got` of an ELF file for RISC-V is in memory.
+fn offset_table(bytes: &[u8]) -> Option<Range<u64>> {
+    const RISCV: u16 = 243;
+    let field = |at: usize| read_u16(bytes, at, true).map(usize::from);
+    if bytes.get(..6)? != b"\x7fELF\x02\x01" || read_u16(bytes, 18, true)? != RISCV {
+        return None;
+    }
+    let first = usize::try_from(read_u64(bytes, 40, true)?).ok()?;
+    let count = match field(60)? {
+        // The size of section 0 holds a number that does not fit.
+        0 => usize::try_from(read_u64(bytes, first.checked_add(32)?, true)?).ok()?,
+        count => count,
+    };
+    let sections = elf_sections(bytes, (true, true), (first, field(58)?, count));
+    let table = sections.iter().find(|section| section.name == b".got")?;
+    Some(table.address..table.address.checked_add(table.size)?)
 }
 
 /// A section whose entries each belong to one symbol.
@@ -193,6 +223,33 @@ pub(crate) mod tests {
         out
     }
 
+    /// A RISC-V library with an offset table of two slots at 0x2360.
+    pub(crate) fn riscv() -> Vec<u8> {
+        let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+        out.resize(16, 0);
+        put(&mut out, &[3 | 243 << 16, 1, 0, 0, 0, 0, 80, 0, 0]);
+        put(&mut out, &[64, 64 << 16, 4 | 1 << 16]);
+        out.extend(b"\0.got\0.data\0\0\0\0\0");
+        for (name, kind, address, offset, size) in [
+            (0, 0, 0, 0, 0),
+            (0, 3, 0, 64, 12),
+            (6, 1, 0x2350, 0, 16),
+            (1, 1, 0x2360, 0, 16),
+        ] {
+            put(
+                &mut out,
+                &[name, kind, 3, 0, address, 0, offset, 0, size, 0],
+            );
+            put(&mut out, &[0; 6]);
+        }
+        out
+    }
+
+    #[test]
+    fn the_offset_table_of_a_riscv_file() {
+        assert_eq!(code_map(&riscv(), Arch::Riscv64).table, 0x2360..0x2370);
+    }
+
     #[test]
     fn stubs_and_slots_have_the_names_of_their_symbols() {
         let file = library(Arch::Aarch64, &["_a", "_b"], (0x1540, 12), 0x8000);
@@ -211,6 +268,7 @@ pub(crate) mod tests {
         // Another processor, and a file that is not finished.
         assert_eq!(code_map(&file, Arch::X86_64), CodeMap::default());
         assert_eq!(code_map(&file, Arch::Riscv64), CodeMap::default());
+        assert_eq!(code_map(&riscv(), Arch::Aarch64), CodeMap::default());
         // Only finished files have a map: programs, libraries, bundles and
         // kernel extensions.
         for kind in 0..16 {

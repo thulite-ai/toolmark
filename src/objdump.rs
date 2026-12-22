@@ -201,6 +201,12 @@ pub(crate) fn is_mark(arch: Arch, symbol: &Symbol) -> bool {
 /// address of a table slot to the symbol the dynamic linker puts there.
 #[must_use]
 pub fn parse_dynamic_relocs(text: &str) -> BTreeMap<u64, String> {
+    dynamic_slots(text, &(0..0))
+}
+
+/// Does the same for a file with the global offset table `table`, whose slots
+/// can have relocations of the type that any pointer has.
+pub(crate) fn dynamic_slots(text: &str, table: &std::ops::Range<u64>) -> BTreeMap<u64, String> {
     let mut slots = BTreeMap::new();
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -212,8 +218,10 @@ pub fn parse_dynamic_relocs(text: &str) -> BTreeMap<u64, String> {
         let Some(address) = hex(address) else {
             continue;
         };
-        let fills_slot =
-            kind.contains("GLOB_DAT") || kind.contains("JUMP_SLOT") || kind.contains("JMP_SLOT");
+        let fills_slot = kind.contains("GLOB_DAT")
+            || kind.contains("JUMP_SLOT")
+            || kind.contains("JMP_SLOT")
+            || kind == "R_RISCV_64" && table.contains(&address);
         if !fills_slot || symbol.starts_with('*') {
             continue;
         }

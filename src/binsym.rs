@@ -13,7 +13,7 @@ mod universal;
 
 use self::functions::Named;
 #[cfg(test)]
-pub(crate) use self::imports::tests::library;
+pub(crate) use self::imports::tests::{library, riscv};
 pub(crate) use self::imports::{CodeMap, code_map};
 use self::machine::Machine;
 pub(crate) use self::thin::fill_thin_archive;

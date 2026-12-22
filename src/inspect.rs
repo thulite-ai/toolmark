@@ -1216,7 +1216,7 @@ fn inspect_linked_text_internal(
     ));
     report.facts.extend(facts);
 
-    let slots = objdump::parse_dynamic_relocs(dynamic);
+    let slots = objdump::dynamic_slots(dynamic, &map.table);
 
     // Artifact-wide symbol closure audit across objdump --syms, dynamic relocs,
     // and native ELF/Mach-O symbol tables (.symtab + .dynsym / LC_SYMTAB).
@@ -1289,13 +1289,13 @@ fn inspect_linked_text_internal(
 #[cfg(test)]
 mod tests {
     use super::inspect_linked_text_internal;
-    use crate::binsym::{CodeMap, code_map, library};
+    use crate::binsym::{CodeMap, code_map, library, riscv};
     use crate::model::{Arch, InputKind};
     use crate::objdump::parse_disassembly;
     use crate::policy::Policy;
     use crate::report::{Input, Report, Verdict};
 
-    /// Judges what `llvm-objdump` printed for a finished macOS file.
+    /// Judges what `llvm-objdump` printed for a finished file.
     fn inspect(target: &str, entry: &str, listing: &str, map: CodeMap) -> Report {
         let policy = format!("version=1\n[[symbol]]\n{entry}\n");
         let policy = Policy::parse(policy.as_bytes()).unwrap();
@@ -1306,6 +1306,7 @@ mod tests {
         let code = listing.find("Disassembly of section").unwrap();
         let head = listing.lines().find(|line| !line.is_empty()).unwrap();
         let code_text = format!("{head}\n{}", &listing[code..]);
+        let slots = listing.find("DYNAMIC RELOCATION").unwrap_or(code);
         inspect_linked_text_internal(
             &policy,
             "policy",
@@ -1313,8 +1314,8 @@ mod tests {
             InputKind::SharedLibrary,
             input,
             Vec::new(),
-            &listing[..code],
-            "",
+            &listing[..slots],
+            &listing[slots..code],
             (None, map),
             |ranges| parse_disassembly(code_text.as_bytes(), ranges),
         )
@@ -1366,6 +1367,29 @@ mod tests {
                 assert_eq!(report.warnings.len(), 1, "{report:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_riscv_slot_has_the_name_of_its_import() {
+        let judge = |slot: u32, map| {
+            let listing = format!(
+                "f.so:\tfile format elf64-littleriscv\n\nSYMBOL TABLE:\n\
+                 00000000000012b0 g     F .text\t000000000000000c f\n\n\
+                 DYNAMIC RELOCATION RECORDS\n{slot:016x} R_RISCV_64 __divdf3\n\n\
+                 Disassembly of section .text:\n\n\
+                 00000000000012b0 <f>:\n    12b0: 00001317     \tauipc\tt1, 0x1\n    \
+                 12b4: 0b833303     \tld\tt1, {:#x}(t1)\n    12b8: 00030067     \tjr\tt1\n",
+                slot - 0x22b0
+            );
+            let entry = "name='f'\nforbid_division=true";
+            inspect("riscv64gc-unknown-linux-gnu", entry, &listing, map)
+        };
+        let map = || code_map(&riscv(), Arch::Riscv64);
+        let report = judge(0x2368, map());
+        assert_eq!(report.verdict(), Verdict::RuleFailure, "{report:?}");
+        // Any other pointer can change while the program runs.
+        let report = judge(0x2358, map());
+        assert_eq!(report.verdict(), Verdict::Pass, "{report:?}");
     }
 
     #[test]

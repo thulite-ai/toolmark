@@ -186,6 +186,8 @@ turns the address back into a name, because some rules know a routine such as
 - A call to another file goes through a small stub or a slot that the dynamic
   linker fills. The dynamic relocations of an ELF file (`.plt`, `.plt.sec`) and
   the indirect symbol table of a Mach-O file (`__stubs`, `__got`) name them.
+  For RISC-V, whose slots have the relocations of ordinary pointers, those in
+  the section `.got` count.
 - AArch64 and RISC-V code can make an address in two instructions, such as
   `auipc` and `jalr`. Both are read together.
 - An AArch64 call reaches 128 MB. The linker sends one that goes further through
