@@ -1965,6 +1965,18 @@ fn x86_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
         return;
     }
 
+    // An instruction the model does not know may write memory or registers
+    // it does not name (`maskmovdqu` stores through %rdi, `rdpkru` writes
+    // %eax and %edx).
+    if !super::known_x86(m) {
+        st.drop_all(
+            log,
+            &format!("unmodeled instruction `{m}` may write memory"),
+        );
+        x86_forget_all(st);
+        return;
+    }
+
     // Anything else: a memory destination is a store not shown to be zero,
     // and a register destination is forgotten.
     let rmw = ["xchg", "cmpxchg", "xadd"]
@@ -2266,6 +2278,18 @@ fn a64_step(ctx: &Ctx<'_>, at: usize, insn: &Insn, st: &mut State, log: &mut Vec
         if let Some((reg, val)) = writeback {
             a64_write(st, &reg, val, log);
         }
+        return;
+    }
+
+    // An instruction the model does not know may write memory or registers
+    // it does not name (FEAT_MOPS `setp` stores x1's value, `ld64b` writes
+    // eight registers).
+    if !known_a64(m) {
+        st.drop_all(
+            log,
+            &format!("unmodeled instruction `{m}` may write memory"),
+        );
+        st.regs.retain(|k, _| k == A64_SP);
         return;
     }
 

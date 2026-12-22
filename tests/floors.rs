@@ -562,3 +562,33 @@ fn a_sign_extended_index_can_point_back_into_the_wipe() {
     let far = "stp xzr, xzr, [x0]\nadd x2, x0, #8\nmov w1, #-8\nstr x3, [x2, w1, uxtw]\nret";
     assert_eq!(counted(ARM, "arg0", far), 16);
 }
+
+#[test]
+fn unmodelled_instructions_drop_counted_bytes() {
+    let x86 = [
+        // Stores through %rdi under a byte mask held in a register operand.
+        "pcmpeqb %xmm2, %xmm2\nmaskmovdqu %xmm2, %xmm1",
+        "pcmpeqb %xmm2, %xmm2\nvmaskmovdqu %xmm2, %xmm1",
+        // Copies 64 bytes to the address in %rdi.
+        "movdir64b (%rsi), %rdi",
+        // Writes %eax and %edx without naming them.
+        "rdpkru",
+    ];
+    for insn in x86 {
+        let body = format!(
+            "xorl %eax, %eax\nxorl %edx, %edx\nmovq $0, (%rdi)\nmovq $0, 8(%rdi)\n{insn}\nmovq %rax, 16(%rdi)\nmovq %rdx, 24(%rdi)\nretq"
+        );
+        assert!(!passes(X86, "arg0", 16, &body), "{insn}");
+        assert!(!passes(X86, "arg0", 32, &body), "{insn}");
+    }
+    // FEAT_MOPS memset: `setp/setm/sete` store the value of x1.
+    let arm = "stp xzr, xzr, [x0]\nmov x3, x0\nmov x4, #16\nsetp [x3]!, x4!, x1\nsetm [x3]!, x4!, x1\nsete [x3]!, x4!, x1\nret";
+    assert_eq!(counted(ARM, "arg0", arm), 0);
+    // FEAT_LS64: `ld64b` loads x0 to x7 from one operand.
+    let ld64b = "mov x9, x0\nmov x2, #0\nld64b x0, [x1]\nstr x2, [x9]\nret";
+    assert_eq!(
+        counted(ARM, "arg0", &ld64b.replace("ld64b x0, [x1]\n", "")),
+        8
+    );
+    assert_eq!(counted(ARM, "arg0", ld64b), 0);
+}
