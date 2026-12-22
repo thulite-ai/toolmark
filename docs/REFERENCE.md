@@ -196,7 +196,8 @@ turns the address back into a name, because some rules know a routine such as
 
 A jump to code that the file does not name is an inspection error, since that
 code could belong to the function. A call to such code is a warning in entries
-with constant-time rules.
+with constant-time rules. So is a jump to a stub, or to an address where the
+list of functions in a Mach-O file says that one starts.
 
 Some files need another way:
 

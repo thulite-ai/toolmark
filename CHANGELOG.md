@@ -7,7 +7,7 @@
 - `forbid_symbols` and `require_symbols` read COFF object files (also the `/bigobj` kind), Windows import libraries, Rust libraries for Windows and UEFI, and universal Mach-O files with 64-bit offsets. Every `riscv64` target name is accepted.
 - Both modes check a function together with the code that the compiler placed elsewhere. `gcc -O2` moves code that rarely runs to `f.cold`, and LLVM can put each block in a section of its own. A division there used to pass `forbid_division` on `f`. The report gives the place of each part.
 - `toolmark linked` checks universal macOS files. `--target` says which of the programs in the file is checked. The names in all of them count for `forbid_symbols` and `require_symbols`, also when the file holds static libraries.
-- A call to code that the file does not name is a warning in an entry with constant-time rules, since those know a routine such as `memcmp` by its name. A jump to such code is an inspection error.
+- A call to code that the file does not name is a warning in an entry with constant-time rules, since those know a routine such as `memcmp` by its name. A jump to such code is an inspection error, unless the file still says that a function or a stub starts there, as a stripped Mach-O file does. That is a call as the last step, and also a warning.
 - Functions that the compiler split off and that a checked function calls, such as `f.part.0` and `OUTLINED_FUNCTION_3`, are held to the same constant-time rules (`split_code`). A changed copy such as `f.constprop.0` that no policy entry checks is a warning.
 
 ### Fixed
@@ -56,6 +56,7 @@
 - The HTML report draws its control-flow graph at a readable size on phones, shows signs such as `->` and `!=` as typed, and prints graphs and tables in full. Its header and panels are solid, so nothing behind them is blurred.
 - Messages count in plain words, such as `1 violation` and `4 bytes`. The JSON fields are unchanged.
 - In the library, `objdump::Decoded` holds each relocation as a `Reloc`, `objdump::Symbol` says whether a symbol is local or picks one of several functions, and the inspection can run its disassembler more than once (`FnMut`).
+- Code that uses the library may need changes: `AsmFunction` has a private field, so only the reader can make one. `Body` has the new field `parts`, and `Policy` the new field `allow_stripped`; code that lists every field needs them. `Report::arch_name` is no longer a `const fn`.
 
 ## 0.3.2 · 2026-12-19
 
