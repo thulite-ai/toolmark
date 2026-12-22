@@ -85,6 +85,74 @@ fn a_refused_command_line_retires_an_older_receipt() {
     }
 }
 
+/// Writing an output must not cost the user the file that was inspected, or another output.
+#[test]
+fn an_output_never_replaces_an_input_or_another_output() {
+    let dir = scratch("cli-overwrite");
+    write(&dir, "toolmark.toml", POLICY);
+    write(&dir, "a.s", CLEAN);
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    // A second name of the same file.
+    std::fs::hard_link(dir.join("a.s"), dir.join("b.s")).unwrap();
+    let gate = |line: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_toolmark"))
+            .args(line.split(' '))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), output.stdout.len(), err)
+    };
+    let asm = format!("asm --target {X86} a.s");
+    let (code, _, err) = gate(&format!("{asm} --json --report old.json"));
+    assert_eq!(code, Some(0), "{err}");
+    let files = || {
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| (std::fs::read_to_string(&path).unwrap(), path))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = files();
+    for line in [
+        "--report a.s",
+        "--html b.s",
+        "--evidence sub/../a.s",
+        "--html toolmark.toml",
+        "--html new --report new",
+        "--evidence new --html ./sub/../new",
+        // The path was left out.
+        "--html",
+        "--html --evidence new",
+        "--html=",
+        "--report -",
+        "--evidence --",
+    ] {
+        let (code, printed, err) = gate(&format!("{asm} {line}"));
+        assert_eq!((code, printed), (Some(2), 0), "{line}: {err}");
+        assert!(err.contains("Nothing was inspected"), "{line}: {err}");
+        assert_eq!(files(), before, "{line}");
+    }
+    for line in [
+        "compare old.json old.json --report old.json",
+        "linked --objdump b.s toolmark.toml --report a.s",
+    ] {
+        let (code, _, err) = gate(line);
+        assert_eq!(code, Some(2), "{line}: {err}");
+        assert!(err.contains("is an input file"), "{line}: {err}");
+        assert_eq!(files(), before, "{line}");
+    }
+    // A device is no file that could be lost.
+    #[cfg(unix)]
+    {
+        let (code, _, err) = gate(&format!("{asm} --html /dev/null --report /dev/null"));
+        assert_eq!(code, Some(0), "{err}");
+    }
+}
+
 /// A folder can hold a file whose name is not UTF-8, and `*.s` passes it on.
 #[cfg(unix)]
 #[test]

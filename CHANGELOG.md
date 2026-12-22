@@ -6,6 +6,7 @@
 
 - A report that cannot be written to standard output is now an inspection error with exit code 2, and `--evidence` says `unknown`. On a full disk the command used to stop with a panic message and status 101. A reader that leaves early, such as `head`, does not change the exit code.
 - A command line that is refused, for example for a misspelled option, turns an older receipt at its `--evidence` path into `unknown`. It used to stay there and say `pass`.
+- `--report`, `--html` and `--evidence` never replace an input file. `toolmark linked --report app app` used to write its report over the program it had just checked. Two outputs that name one file, and an output option without its path, are inspection errors too: `--html --evidence r.json` used to write a file called `--evidence`.
 - An argument that is not UTF-8, such as an oddly named file that `*.s` picks up, is an inspection error with exit code 2. It used to stop with a panic message and status 101.
 - AArch64 `mov v0.s[1], wzr` and other single-lane moves no longer mark the whole vector register as zero. A later `str q0` could count 16 zero bytes when only 4 were written.
 - AArch64 register-offset addresses with `sxtw` now sign-extend the index. A negative index held in a `w` register was read as a large positive offset, so a store that overwrote wiped bytes was not seen.

@@ -214,6 +214,13 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| format!("`{name}` needs a value"))
         };
+        // A word that starts with `-` is the next option, so the path was left out.
+        let mut output = |name: &str| match value(name)? {
+            word if word.starts_with('-') => Err(format!(
+                "`{name}` needs a value, and `{word}` is not a file name"
+            )),
+            path => Ok(PathBuf::from(path)),
+        };
         match flag {
             "-h" | "--help" => return Ok(Parsed::Print(usage(program))),
             "-V" | "--version" => {
@@ -226,9 +233,9 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
             "--policy" => policy = Some(PathBuf::from(value("--policy")?)),
             "--target" => target = Some(value("--target")?),
             "--objdump" => objdump = Some(PathBuf::from(value("--objdump")?)),
-            "--report" => report = Some(PathBuf::from(value("--report")?)),
-            "--html" => html = Some(PathBuf::from(value("--html")?)),
-            "--evidence" => evidence = Some(PathBuf::from(value("--evidence")?)),
+            "--report" => report = Some(output("--report")?),
+            "--html" => html = Some(output("--html")?),
+            "--evidence" => evidence = Some(output("--evidence")?),
             "--explain-wipe" => explain_wipe = true,
             "--source-lines" => source_lines = true,
             "--all" => show_all = true,
@@ -389,6 +396,54 @@ fn parse(program: &str, args: &[String]) -> Result<Parsed, String> {
         compiler_provenance,
         inputs,
     })))
+}
+
+/// What tells one file from another: every path to a regular file gives the same answer,
+/// and so does every path to a place where there is no file yet. Devices and pipes have none.
+fn file_id(path: &Path) -> Option<PathBuf> {
+    match std::fs::metadata(path) {
+        #[cfg(unix)]
+        Ok(meta) if meta.is_file() => {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(PathBuf::from(format!("{}:{}", meta.dev(), meta.ino())))
+        }
+        #[cfg(not(unix))]
+        Ok(meta) if meta.is_file() => std::fs::canonicalize(path).ok(),
+        Ok(_) => None,
+        Err(_) => {
+            let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+            let folder = std::fs::canonicalize(folder.unwrap_or(Path::new("."))).ok()?;
+            Some(folder.join(path.file_name()?))
+        }
+    }
+}
+
+/// Refuses an output that would destroy an input file or another output.
+fn check_outputs(options: &Options) -> Result<(), String> {
+    let mut taken: Vec<(PathBuf, String)> = options
+        .inputs
+        .iter()
+        .map(Path::new)
+        .chain([options.policy.as_path()])
+        .chain(options.objdump.as_deref())
+        .filter_map(|path| Some((file_id(path)?, "is an input file".to_owned())))
+        .collect();
+    for (name, path) in [
+        ("--report", &options.report),
+        ("--html", &options.html),
+        ("--evidence", &options.evidence),
+    ] {
+        let Some(path) = path else { continue };
+        let Some(id) = file_id(path) else { continue };
+        if let Some((_, why)) = taken.iter().find(|(other, _)| *other == id) {
+            return Err(format!(
+                "`{name} {}` {why}; write it somewhere else",
+                path.display()
+            ));
+        }
+        taken.push((id, format!("names the same file as `{name}`")));
+    }
+    Ok(())
 }
 
 fn inspect(mode: Mode, options: &Options, receipt: &mut Evidence) -> Result<Report, String> {
@@ -602,7 +657,10 @@ pub fn run(program: &str, args: &[String]) -> ExitCode {
                 }
             };
         }
-        Ok(Parsed::Run(options)) => options,
+        Ok(Parsed::Run(options)) => match check_outputs(&options) {
+            Ok(()) => options,
+            Err(message) => return refuse(&program, args, &message),
+        },
         Err(message) => return refuse(&program, args, &message),
     };
     let mut receipt = Evidence::new(match options.command {
