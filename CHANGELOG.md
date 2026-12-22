@@ -48,6 +48,7 @@
 - `compare` finds a new failure of `forbid_symbols` or `require_symbols` also when the baseline failed another rule already. Of several functions with one name it compared the last one only, and now compares each: the second is `f (2)`.
 - A baseline from an older version lists `f.cold` by itself. `compare` does not call it missing when the new report counts it to `f`.
 - The release archives hold the license notices for the fonts in the HTML report (`THIRD_PARTY_NOTICES.md`).
+- The GitHub Action downloads the release of its tag also where GitHub does not tell it the tag, which can happen in an action made of steps. It used to build toolmark from source there, which takes longer.
 
 ### Changed
 
