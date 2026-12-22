@@ -1609,6 +1609,12 @@ struct WasmFunctions {
 }
 
 impl WasmFunctions {
+    /// Whether the module has no functions of its own, like the one in which
+    /// `rustc` keeps the metadata of a library.
+    fn is_empty(&self) -> bool {
+        self.defined == 0 && self.exported.iter().all(|idx| *idx < self.imported)
+    }
+
     /// How many of the functions that only the module itself can call have no
     /// name, and how many there are.
     fn unnamed(&self) -> (usize, usize) {
@@ -1671,8 +1677,8 @@ fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
                 symbols.push(entry.import(&mut functions)?);
                 Some(())
             }),
-            3 => match section.number() {
-                Some(count) => functions.defined = count,
+            3 | 10 => match section.number() {
+                Some(count) => functions.defined = functions.defined.max(count),
                 None => gaps.skipped("WebAssembly function list has no readable length".to_owned()),
             },
             7 => wasm_entries(section, "export", gaps, |entry| {
@@ -1718,7 +1724,7 @@ fn parse_wasm(sections: &[u8], gaps: &mut Gaps) -> BinarySymbols {
             "WebAssembly module does not name {unnamed} of its {}; symbol closure does not cover those",
             count(internal, "internal function")
         ));
-    } else if !internal_names || unnamed > 0 {
+    } else if !functions.is_empty() && (!internal_names || unnamed > 0) {
         gaps.nameless(
             "WebAssembly module has no function names (stripped); symbol closure audited imports and exports only and does not cover internal functions"
                 .to_owned(),
@@ -2362,6 +2368,12 @@ mod tests {
             assert!(notes(&own(names))[0].contains("no function names"));
         }
         assert_eq!(notes(&own(b"\x04\x01\x01\x01h")), Vec::<String>::new());
+        // Without functions there is nothing to name.
+        let metadata = (0, b"\x06.rmetarust".as_slice());
+        assert_eq!(notes(&wasm_module(&[metadata])), Vec::<String>::new());
+        for functions in [(3, b"\x01\x00".as_slice()), (10, b"\x01\x02\x00\x0b")] {
+            assert_eq!(notes(&wasm_module(&[metadata, functions])).len(), 1);
+        }
         // One note for an archive of stripped modules.
         let both = archive(&[("a.o/", &stripped), ("b.o/", &stripped)]);
         assert_eq!(notes(&both).len(), 1);
