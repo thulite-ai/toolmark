@@ -95,6 +95,9 @@ struct Piece {
     /// The address of each instruction, and the end of the last one.
     addresses: Vec<u64>,
     goals: Vec<(usize, Goal)>,
+    /// The jumps and calls through a register, each with the first instruction
+    /// that puts the address together.
+    made: Vec<(usize, usize)>,
 }
 
 impl Piece {
@@ -370,6 +373,7 @@ impl<'a> Linked<'a> {
         let steps = steps::follow(self.arch, &dump.insns);
         let mut insns = Vec::with_capacity(dump.insns.len());
         let mut goals = Vec::new();
+        let mut made = Vec::new();
         // The last address is where the last instruction ends.
         for (at, (decoded, _)) in dump.insns.iter().zip(addresses.iter().skip(1)).enumerate() {
             let mut insn = Insn {
@@ -384,12 +388,16 @@ impl<'a> Linked<'a> {
             if let Some(goal) = self.goal(function, decoded, steps.get(&at)) {
                 goals.push((at, goal));
             }
+            if let Some(Step::Code(_, first) | Step::Symbol(_, first)) = steps.get(&at) {
+                made.push((*first, at));
+            }
             insns.push(insn);
         }
         Ok(Piece {
             insns,
             addresses,
             goals,
+            made,
         })
     }
 
@@ -442,10 +450,10 @@ impl<'a> Linked<'a> {
     ) -> Option<Goal> {
         let note = decoded.target_note.as_deref();
         match step {
-            Some(Step::Symbol(reloc)) => {
+            Some(Step::Symbol(reloc, _)) => {
                 return Some(self.by_symbol(function, reloc, reloc.addend));
             }
-            Some(Step::Code(address)) => return Some(self.by_address(function, *address, note)),
+            Some(Step::Code(address, _)) => return Some(self.by_address(function, *address, note)),
             Some(Step::Slot(_)) | None => {}
         }
         // `*` marks a place in memory that holds the address.
@@ -791,6 +799,7 @@ impl<'a> Linked<'a> {
             unnamed: Vec::new(),
         };
         let mut problems = Vec::new();
+        let mut made = Vec::new();
         for (idx, start) in members.iter().zip(&starts) {
             let piece = self.piece(*idx)?;
             code.body.insns.extend(piece.insns.iter().cloned());
@@ -804,6 +813,13 @@ impl<'a> Linked<'a> {
                     }
                 }
             }
+            let shift = |at: &usize| start.saturating_add(*at);
+            made.extend(
+                piece
+                    .made
+                    .iter()
+                    .map(|(first, at)| (shift(first), shift(at))),
+            );
             for (at, insn) in piece.insns.iter().enumerate() {
                 let slot = insn.slot_symbol.as_deref().filter(|_| self.relative);
                 if let Some(callee) = slot.and_then(|name| self.own(self.member(*idx), name)) {
@@ -838,12 +854,7 @@ impl<'a> Linked<'a> {
             return Err(Stop::Broken(problems));
         }
         // A jump through a register can land anywhere in the body.
-        let anywhere = code
-            .body
-            .insns
-            .iter()
-            .any(|insn| rules::branch_kind(self.arch, insn) == Some(BranchKind::IndirectJump));
-        if anywhere {
+        if self.distrust(&mut code, &made) {
             code.body.join_points = (0..total).collect();
         }
         if let Some(function) = self.functions.get(root) {
@@ -853,6 +864,40 @@ impl<'a> Linked<'a> {
         }
         code.body.place = self.describe(&members)?;
         Ok(code)
+    }
+
+    /// Forgets where a jump or a call through a register goes if a jump can lead
+    /// behind an instruction that puts the address together, with something else
+    /// in the register. Returns whether a jump can go anywhere.
+    fn distrust(&self, code: &mut Code, made: &[(usize, usize)]) -> bool {
+        let mut anywhere = false;
+        for _ in 0..2 {
+            for &(first, at) in made {
+                let second = first.saturating_add(1);
+                // No jump table leads between the two instructions of a RISC-V call.
+                let whole = self.arch == Arch::Riscv64 && second == at;
+                let joins = &code.body.join_points;
+                if (whole || !anywhere) && !(second..=at).any(|at| joins.contains(&at)) {
+                    continue;
+                }
+                code.callees.remove(&at);
+                let Some(insn) = code.body.insns.get_mut(at) else {
+                    continue;
+                };
+                insn.target_local = None;
+                // One way still leads there.
+                if let Some(name) = insn.target_symbol.take()
+                    && let Some(insn) = code.body.insns.get_mut(first)
+                {
+                    insn.slot_symbol = Some(name);
+                }
+            }
+            anywhere =
+                code.body.insns.iter().any(|insn| {
+                    rules::branch_kind(self.arch, insn) == Some(BranchKind::IndirectJump)
+                });
+        }
+        anywhere
     }
 
     /// What a goal is for the function that `members` make up.

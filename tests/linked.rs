@@ -731,8 +731,9 @@ fn the_mark_of_an_empty_section_is_no_function() {
     assert_eq!(judge(&front), ["ltmp1", "g"]);
 }
 
-/// The first symbols that a function reaches in code for another processor.
-fn reached(target: &str, format: &str, code: &str) -> Vec<String> {
+/// The listing of a library for another processor. Its function `f` starts with
+/// `code` at 0x1000, `g` is at 0x2008, and the slot at 0x3010 is for `memcmp`.
+fn library(format: &str, code: &str) -> String {
     let mut text = format!(
         "probe:\tfile format {format}\n\nSYMBOL TABLE:\n\
          0000000000001000 g     F .text\t0000000000000040 f\n\
@@ -747,6 +748,12 @@ fn reached(target: &str, format: &str, code: &str) -> Vec<String> {
         let _ = writeln!(text, "    {address:x}: 00000000     \t{insn}");
         address += 4;
     }
+    text
+}
+
+/// The first symbols that a function reaches in code for another processor.
+fn reached(target: &str, format: &str, code: &str) -> Vec<String> {
+    let text = library(format, code);
     let report = inspect(target, LIBRARY, "name='f'\nforbid_division=true", &text);
     let Some(symbol) = report.symbols.first() else {
         return report.errors;
@@ -804,6 +811,40 @@ fn an_address_that_two_instructions_make() {
     ] {
         assert_eq!(riscv(late), [""; 0], "{late}");
     }
+}
+
+#[test]
+fn a_jump_behind_the_address_brings_another_one() {
+    let branches = |target, code: &str| {
+        let format = if target == ARM {
+            "elf64-littleaarch64"
+        } else {
+            "elf64-littleriscv"
+        };
+        let rules = "name='f'\nno_branches=true";
+        let report = inspect(target, LIBRARY, rules, &library(format, code));
+        assert!(report.errors.is_empty(), "{code}\n{report:?}");
+        let found = report.failures.iter().map(|found| found.at.clone());
+        found.collect::<Vec<_>>()
+    };
+    let arm = |to: &str| format!("b {to}\nadrp x0, 0x2000\nadd x0, x0, #0x8\nbr x0");
+    assert_eq!(branches(ARM, &arm("0x1004 <f+0x4>")), [""; 0]);
+    assert_eq!(branches(ARM, &arm("0x1008 <f+0x8>")), ["0x100c"]);
+    assert_eq!(branches(ARM, &arm("0x100c <f+0xc>")), ["0x100c"]);
+    // One way still leads to `g`.
+    let skipped = reached(ARM, "elf64-littleaarch64", &arm("0x100c <f+0xc>"));
+    assert_eq!(skipped, ["g"]);
+
+    let riscv = |to: &str| format!("j {to}\nauipc a0, 0x1\njr 0x4(a0)");
+    assert_eq!(branches(RISCV, &riscv("0x1004 <f+0x4>")), [""; 0]);
+    assert_eq!(branches(RISCV, &riscv("0x1008 <f+0x8>")), ["0x1008"]);
+
+    // A jump through a table can lead between instructions, but not into a call
+    // that the assembler made of two.
+    let table = "adrp x0, 0x2000\nadd x0, x0, #0x8\nblr x0\nbr x1";
+    assert_eq!(branches(ARM, table), ["0x1008", "0x100c"]);
+    let table = "auipc ra, 0x1\njalr 0x8(ra)\njr a5";
+    assert_eq!(branches(RISCV, table), ["0x1008"]);
 }
 
 #[test]

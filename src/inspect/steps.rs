@@ -15,10 +15,11 @@ use crate::rules::split_operands;
 pub(super) enum Step<'a> {
     /// It loads the slot at this address.
     Slot(u64),
-    /// It goes to this address.
-    Code(u64),
-    /// It goes to the symbol of a relocation.
-    Symbol(&'a Reloc),
+    /// It goes to this address. The instructions from the one at this index on
+    /// put it together.
+    Code(u64, usize),
+    /// It goes to the symbol of a relocation, likewise.
+    Symbol(&'a Reloc, usize),
 }
 
 /// What a register holds.
@@ -35,7 +36,8 @@ struct Held<'a> {
     /// The first of two instructions gives only a part of the address. The one
     /// behind it belongs to the same symbol, on every way that leads there.
     part: bool,
-    /// The instruction that made it.
+    /// The first instruction that made it, and the last one.
+    first: usize,
     at: usize,
 }
 
@@ -62,6 +64,11 @@ impl<'a> Registers<'a> {
     fn get(&self, name: &str) -> Option<Value<'a>> {
         let held = self.held(name)?;
         (held.part || self.is_new(name)).then_some(held.value)
+    }
+
+    /// The first instruction that made the value of a register.
+    fn first(&self, name: &str) -> Option<usize> {
+        self.held(name).map(|held| held.first)
     }
 
     /// The address in a register and `offset` bytes more.
@@ -92,15 +99,22 @@ pub(super) fn follow(arch: Arch, insns: &[Decoded]) -> BTreeMap<usize, Step<'_>>
             Arch::Riscv64 => riscv(insn, &ops, &registers),
             _ => aarch64(insn, &ops, &registers),
         };
+        let first = ops.get(1).and_then(|base| registers.first(base));
         // Whatever names a register may change it.
         for name in insn.operands.split(|c: char| !c.is_ascii_alphanumeric()) {
             registers.held.remove(&register(arch, name));
         }
         match effect {
             Some(Effect::Holds(value, part)) => {
-                if let Some(first) = ops.first() {
-                    let held = Held { value, part, at };
-                    registers.held.insert(register(arch, first), held);
+                if let Some(target) = ops.first() {
+                    let first = first.unwrap_or(at);
+                    let held = Held {
+                        value,
+                        part,
+                        first,
+                        at,
+                    };
+                    registers.held.insert(register(arch, target), held);
                 }
             }
             Some(Effect::Reaches(step)) => {
@@ -186,7 +200,7 @@ fn aarch64<'a>(insn: &Decoded, ops: &[&str], registers: &Registers<'a>) -> Optio
         // The jump adds nothing, so the register holds a whole address.
         ("br" | "blr", [target]) if registers.is_new(target) => {
             let to = registers.address(target, 0)?;
-            Some(Effect::Reaches(Step::Code(to)))
+            Some(Effect::Reaches(Step::Code(to, registers.first(target)?)))
         }
         _ => None,
     }
@@ -208,9 +222,10 @@ fn riscv<'a>(insn: &'a Decoded, ops: &[&str], registers: &Registers<'a>) -> Opti
         }
         ("jalr" | "jr", [.., target]) => {
             let (base, offset) = place(target)?;
+            let first = registers.first(&base)?;
             Some(Effect::Reaches(match registers.get(&base)? {
-                Value::Symbol(reloc) => Step::Symbol(reloc),
-                Value::Address(address) => Step::Code(address.wrapping_add_signed(offset)),
+                Value::Symbol(reloc) => Step::Symbol(reloc, first),
+                Value::Address(address) => Step::Code(address.wrapping_add_signed(offset), first),
             }))
         }
         _ if !insn.relocs.is_empty() => None,
